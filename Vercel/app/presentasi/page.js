@@ -138,6 +138,7 @@ export default function PresentasiPage() {
 
   const donutItems = statistik && statistik.perKegiatan ? Object.entries(statistik.perKegiatan).map(([label, value], i) => ({ label, value, color: DONUT_COLORS[i % DONUT_COLORS.length] })) : [];
   const donutTotal = donutItems.reduce((s, it) => s + it.value, 0) || 1;
+  const mingguItems = (statistik && statistik.perMingguKe) ? statistik.perMingguKe : [];
 
   return (
     <main style={S.bg}>
@@ -160,7 +161,9 @@ export default function PresentasiPage() {
           </div>
         </div>
 
-        {loading ? <p style={{ color: '#8A9A90', textAlign: 'center', padding: '40px' }}>Memuat data...</p> : statistik ? (
+        {loading ? (
+          <p style={{ color: '#8A9A90', textAlign: 'center', padding: '40px' }}>Memuat data...</p>
+        ) : statistik ? (
           <div>
             <div style={S.kpiRow}>
               {kpis.map((k, i) => (
@@ -197,30 +200,34 @@ export default function PresentasiPage() {
                       ))}
                     </div>
                   </div>
-                ) : <p style={S.empty}>Belum ada data.</p>}
+                ) : (
+                  <p style={S.empty}>Belum ada data.</p>
+                )}
               </div>
             </div>
 
             <div style={S.row}>
               <div style={{ ...S.card, flex: 1 }}>
                 <div style={S.cardHead}>
-                                  <div style={S.cardHead}>
                   <h2 style={S.cardTitle}>Kehadiran per Minggu</h2>
                   <span style={S.cardSub}>Minggu ke-1 s/d ke-5 • {NAMA_BULAN[filter.bulan - 1]} {filter.tahun}</span>
                 </div>
-                <Bars items={statistik.perMingguKe || []} />
-                <div style={S.xLabels}>{(statistik.perMingguKe || []).map((h) => <span key={h.label}>{h.label}</span>)}</div>
+                <Bars items={mingguItems} />
+                <div style={S.xLabels}>{mingguItems.map((h) => <span key={h.label}>{h.label}</span>)}</div>
                 <div style={{ display: 'flex', gap: '16px', marginTop: '12px', flexWrap: 'wrap', fontSize: '12px', color: '#8A9A90' }}>
                   <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#D4AF37', marginRight: '6px' }}></span>Terbanyak</span>
                   <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#9DB5A6', marginRight: '6px' }}></span>Paling sedikit</span>
                   <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#5B7060', marginRight: '6px' }}></span>Biasa</span>
                 </div>
+              </div>
               <div style={{ ...S.card, flex: 2 }}>
                 <div style={S.cardHead}><h2 style={S.cardTitle}>Kehadiran Terbaru</h2></div>
                 {(statistik.terbaru || []).length > 0 ? (
                   <div style={{ overflowX: 'auto' }}>
                     <table style={S.table}>
-                      <thead><tr><th style={S.th}>Nama</th><th style={S.th}>Kegiatan</th><th style={S.th}>Tanggal</th><th style={S.th}>Waktu</th><th style={S.th}>Metode</th></tr></thead>
+                      <thead>
+                        <tr><th style={S.th}>Nama</th><th style={S.th}>Kegiatan</th><th style={S.th}>Tanggal</th><th style={S.th}>Waktu</th><th style={S.th}>Metode</th></tr>
+                      </thead>
                       <tbody>
                         {statistik.terbaru.map((t, i) => (
                           <tr key={i}>
@@ -234,13 +241,17 @@ export default function PresentasiPage() {
                       </tbody>
                     </table>
                   </div>
-                ) : <p style={S.empty}>Belum ada data.</p>}
+                ) : (
+                  <p style={S.empty}>Belum ada data.</p>
+                )}
               </div>
             </div>
 
             <p style={S.footer}>Disiapkan untuk rapat pengurus • Dibuat {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • Vihara Karuna Mukti 🙏</p>
           </div>
-        ) : <p style={S.empty}>Klik "Muat" untuk menampilkan data.</p>}
+        ) : (
+          <p style={S.empty}>Klik "Muat" untuk menampilkan data.</p>
+        )}
       </div>
     </main>
   );
