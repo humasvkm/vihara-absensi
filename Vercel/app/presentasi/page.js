@@ -48,15 +48,23 @@ function Donut({ items }) {
 }
 
 function Bars({ items }) {
-  const max = Math.max(1, ...items.map((it) => it.count));
+  const counts = items.map((it) => it.count);
+  const max = Math.max(1, ...counts);
+  const nonZero = counts.filter((c) => c > 0);
+  const minNZ = nonZero.length ? Math.min(...nonZero) : null;
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', height: '220px', padding: '0 8px' }}>
-      {items.map((it, i) => (
-        <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', height: '100%' }}>
-          <div style={{ textAlign: 'center', fontSize: '13px', fontWeight: '700', color: '#5B7060', marginBottom: '6px' }}>{it.count}</div>
-          <div style={{ height: Math.max((it.count / max) * 100, 2) + '%', backgroundColor: it.count === max && it.count > 0 ? '#D4AF37' : '#5B7060', borderRadius: '6px 6px 0 0' }} />
-        </div>
-      ))}
+    <div style={{ display: 'flex', alignItems: 'flex-end', gap: '16px', height: '220px', padding: '0 8px' }}>
+      {items.map((it, i) => {
+        const isMax = it.count === max && it.count > 0;
+        const isMin = minNZ !== null && nonZero.length > 1 && it.count === minNZ && it.count > 0;
+        const color = isMax ? '#D4AF37' : isMin ? '#9DB5A6' : '#5B7060';
+        return (
+          <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', height: '100%' }}>
+            <div style={{ textAlign: 'center', fontSize: '14px', fontWeight: '700', color: '#5B7060', marginBottom: '6px' }}>{it.count}</div>
+            <div style={{ height: Math.max((it.count / max) * 100, 2) + '%', backgroundColor: color, borderRadius: '6px 6px 0 0' }} />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -196,12 +204,17 @@ export default function PresentasiPage() {
             <div style={S.row}>
               <div style={{ ...S.card, flex: 1 }}>
                 <div style={S.cardHead}>
-                  <h2 style={S.cardTitle}>Hari Tersibuk</h2>
-                  <span style={S.cardSub}>Senin – Minggu</span>
+                                  <div style={S.cardHead}>
+                  <h2 style={S.cardTitle}>Kehadiran per Minggu</h2>
+                  <span style={S.cardSub}>Minggu ke-1 s/d ke-5 • {NAMA_BULAN[filter.bulan - 1]} {filter.tahun}</span>
                 </div>
-                <Bars items={statistik.perHari || []} />
-                <div style={S.xLabels}>{(statistik.perHari || []).map((h) => <span key={h.label}>{h.label}</span>)}</div>
-              </div>
+                <Bars items={statistik.perMingguKe || []} />
+                <div style={S.xLabels}>{(statistik.perMingguKe || []).map((h) => <span key={h.label}>{h.label}</span>)}</div>
+                <div style={{ display: 'flex', gap: '16px', marginTop: '12px', flexWrap: 'wrap', fontSize: '12px', color: '#8A9A90' }}>
+                  <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#D4AF37', marginRight: '6px' }}></span>Terbanyak</span>
+                  <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#9DB5A6', marginRight: '6px' }}></span>Paling sedikit</span>
+                  <span><span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#5B7060', marginRight: '6px' }}></span>Biasa</span>
+                </div>
               <div style={{ ...S.card, flex: 2 }}>
                 <div style={S.cardHead}><h2 style={S.cardTitle}>Kehadiran Terbaru</h2></div>
                 {(statistik.terbaru || []).length > 0 ? (
