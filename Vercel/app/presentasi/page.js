@@ -76,6 +76,7 @@ export default function PresentasiPage() {
   const [filter, setFilter] = useState({ periode: 'bulan', bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(), jenisKegiatan: 'all' });
   const [statistik, setStatistik] = useState(null);
   const [statistikPrev, setStatistikPrev] = useState(null);
+  const [ranking, setRanking] = useState(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -86,16 +87,20 @@ export default function PresentasiPage() {
     setLoading(true);
     try {
       const thn = f.tahun || new Date().getFullYear();
-      const [r1, r2] = await Promise.all([
-        fetch('/api/proxy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'getStatistikKehadiran', data: f }) }),
-        fetch('/api/proxy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'getStatistikKehadiran', data: { ...f, tahun: thn - 1 } }) })
+      const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
+      const [r1, r2, r3] = await Promise.all([
+        fetch('/api/proxy', { ...opts, body: JSON.stringify({ action: 'getStatistikKehadiran', data: f }) }),
+        fetch('/api/proxy', { ...opts, body: JSON.stringify({ action: 'getStatistikKehadiran', data: { ...f, tahun: thn - 1 } }) }),
+        fetch('/api/proxy', { ...opts, body: JSON.stringify({ action: 'getRankingUmat', data: { ...f, topN: 10 } }) })
       ]);
       const d1 = await r1.json();
       const d2 = await r2.json();
+      const d3 = await r3.json();
       const pick = (d) => (d && d.data && d.data.success !== undefined ? d.data : d);
       setStatistik(pick(d1) && pick(d1).success ? pick(d1) : null);
       setStatistikPrev(pick(d2) && pick(d2).success ? pick(d2) : null);
-    } catch (e) { setStatistik(null); setStatistikPrev(null); }
+      setRanking(pick(d3) && pick(d3).success ? pick(d3) : null);
+    } catch (e) { setStatistik(null); setStatistikPrev(null); setRanking(null); }
     finally { setLoading(false); }
   };
 
@@ -139,6 +144,9 @@ export default function PresentasiPage() {
   const donutItems = statistik && statistik.perKegiatan ? Object.entries(statistik.perKegiatan).map(([label, value], i) => ({ label, value, color: DONUT_COLORS[i % DONUT_COLORS.length] })) : [];
   const donutTotal = donutItems.reduce((s, it) => s + it.value, 0) || 1;
   const mingguItems = (statistik && statistik.perMingguKe) ? statistik.perMingguKe : [];
+  const rankingList = (ranking && ranking.ranking) ? ranking.ranking : [];
+  const wajahBaru = (ranking && ranking.umatBaru) ? ranking.umatBaru : [];
+  const wajahSisa = (ranking && ranking.umatBaruSisa) ? ranking.umatBaruSisa : 0;
 
   return (
     <main style={S.bg}>
@@ -221,30 +229,56 @@ export default function PresentasiPage() {
                 </div>
               </div>
               <div style={{ ...S.card, flex: 2 }}>
-                <div style={S.cardHead}><h2 style={S.cardTitle}>Kehadiran Terbaru</h2></div>
-                {(statistik.terbaru || []).length > 0 ? (
+                <div style={S.cardHead}>
+                  <h2 style={S.cardTitle}>🏆 Ranking Kehadiran</h2>
+                  <span style={S.cardSub}>Top 10 • {filter.periode === 'bulan' ? NAMA_BULAN[filter.bulan - 1] + ' ' + filter.tahun : filter.periode === 'tahun' ? 'Tahun ' + filter.tahun : '7 hari terakhir'}</span>
+                </div>
+                {rankingList.length > 0 ? (
                   <div style={{ overflowX: 'auto' }}>
                     <table style={S.table}>
                       <thead>
-                        <tr><th style={S.th}>Nama</th><th style={S.th}>Kegiatan</th><th style={S.th}>Tanggal</th><th style={S.th}>Waktu</th><th style={S.th}>Metode</th></tr>
+                        <tr><th style={S.th}>#</th><th style={S.th}>Nama Umat</th><th style={S.th}>Hadir</th><th style={S.th}>Persentase</th><th style={S.th}>Kategori</th></tr>
                       </thead>
                       <tbody>
-                        {statistik.terbaru.map((t, i) => (
+                        {rankingList.map((u, i) => (
                           <tr key={i}>
-                            <td style={{ ...S.td, fontWeight: '600' }}>{t.nama}</td>
-                            <td style={S.td}>{t.kegiatan}</td>
-                            <td style={S.td}>{t.tanggal}</td>
-                            <td style={S.td}>{t.waktu}</td>
-                            <td style={S.td}><span style={S.badge}>{t.metode === 'QR_Scan' ? '📷 Scan QR' : '📝 Manual'}</span></td>
+                            <td style={{ ...S.td, fontSize: '16px' }}>{i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : '#' + u.peringkat}</td>
+                            <td style={{ ...S.td, fontWeight: '600' }}>{u.nama}</td>
+                            <td style={{ ...S.td, fontWeight: '700' }}>{u.count}x</td>
+                            <td style={S.td}>{u.persentase}%</td>
+                            <td style={S.td}><span style={S.badge}>{u.ikon} {u.label}</span></td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 ) : (
-                  <p style={S.empty}>Belum ada data.</p>
+                  <p style={S.empty}>Belum ada data kehadiran di periode ini.</p>
                 )}
               </div>
+            </div>
+
+            <div style={{ ...S.card, marginBottom: '18px', backgroundColor: '#FDFBF4', border: '1px solid #E8DFC8' }}>
+              <div style={S.cardHead}>
+                <h2 style={S.cardTitle}>🌱 Wajah Baru — Umat Terdaftar di Periode Ini</h2>
+                <span style={S.cardSub}>{wajahBaru.length + wajahSisa} umat baru • mari sambut dengan hangat</span>
+              </div>
+              {wajahBaru.length > 0 ? (
+                <div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+                    {wajahBaru.map((u, i) => (
+                      <div key={i} style={{ backgroundColor: '#FFFFFF', border: '1px solid #E8DFC8', borderRadius: '10px', padding: '10px 14px', fontSize: '14px', color: '#3D4A42' }}>
+                        🌱 <strong>{u.nama}</strong> <span style={{ color: '#8A9A90', fontSize: '12px' }}>• daftar {u.tanggalDaftar}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {wajahSisa > 0 && (
+                    <p style={{ color: '#8A9A90', fontSize: '13px', fontStyle: 'italic', marginTop: '10px', marginBottom: 0 }}>… dan {wajahSisa} wajah baru lainnya. Selamat datang di keluarga besar Vihara Karuna Mukti! 🙏</p>
+                  )}
+                </div>
+              ) : (
+                <p style={S.empty}>Tidak ada umat baru terdaftar di periode ini.</p>
+              )}
             </div>
 
             <p style={S.footer}>Disiapkan untuk rapat pengurus • Dibuat {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • Vihara Karuna Mukti 🙏</p>
