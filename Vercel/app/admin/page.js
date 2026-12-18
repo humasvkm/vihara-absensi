@@ -399,36 +399,32 @@ export default function AdminPage() {
       margin: 0 !important;
       padding: 0 !important;
       background: #FFFFFF !important;
+      height: auto !important;
+      overflow: visible !important;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
 
-    /* Sembunyikan seluruh elemen di luar .print-area dari layout (bukan sekadar visibility: hidden) */
-    body * {
-      visibility: hidden;
-    }
-
-    .print-area,
-    .print-area * {
-      visibility: visible;
+    /* Jangan pakai position: fixed pada .print-area agar tidak terulang di halaman ke-2 */
+    .no-print,
+    header.no-print,
+    nav.no-print {
+      display: none !important;
     }
 
     .print-area {
-      position: fixed;
-      inset: 0;
+      position: static !important;
       width: 100% !important;
       max-width: 100% !important;
       margin: 0 !important;
       padding: 0 !important;
       background: #FFFFFF !important;
-      box-sizing: border-box !important;
+      box-shadow: none !important;
+      border: none !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
 
-    .no-print {
-      display: none !important;
-    }
-
-    /* Rapatkan sedikit ukuran agar 10 besar + Wajah Baru + Ringkasan + Keterangan muat 1 halaman A4 */
     .print-area h2 {
       font-size: 18px !important;
       margin: 6px 0 4px 0 !important;
@@ -459,6 +455,7 @@ export default function AdminPage() {
     }
   }
 `}</style>
+
 
 
       <div style={styles.cardWide}>
