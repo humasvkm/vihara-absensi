@@ -6,8 +6,10 @@ import { Html5Qrcode } from 'html5-qrcode';
 const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
 const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
+const QR_OFFLINE_SEEN_KEY = 'vkm_qr_offline_seen_v1';
 const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
 const HOLD_DURATION_MS = 3000;
+const HOLD_SECONDS_MAX = 3;
 
 const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -33,6 +35,7 @@ export default function Home() {
 
   const [logoScale, setLogoScale] = useState(1);
   const [logoSrc, setLogoSrc] = useState(LOGO_LOCAL);
+  const [holdSeconds, setHoldSeconds] = useState(0);
 
   const [geoConfig, setGeoConfig] = useState(null);
   const [pendingQueue, setPendingQueue] = useState([]);
@@ -41,12 +44,48 @@ export default function Home() {
   const html5QrCodeRef = useRef(null);
   const fallbackStreamRef = useRef(null);
   const isScanningRef = useRef(false);
+  const recentQrScanRef = useRef(new Map());
   const namaInputRef = useRef(null);
   const qrInputRef = useRef(null);
   const holdTimerRef = useRef(null);
-  const navTimerRef = useRef(null);
+  const holdIntervalRef = useRef(null);
+  const holdStartRef = useRef(0);
+  const holdingRef = useRef(false);
   const holdTriggeredRef = useRef(false);
   const cameraStartRef = useRef(null);
+
+  const getTodayKey = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const actId = kegiatanHariIni?.id || 'NO_ACTIVITY';
+    return `${y}-${m}-${d}__${actId}`;
+  };
+
+  const readSeenQrSet = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QR_OFFLINE_SEEN_KEY) || '{}');
+      const list = Array.isArray(raw[getTodayKey()]) ? raw[getTodayKey()] : [];
+      return new Set(list);
+    } catch {
+      return new Set();
+    }
+  };
+
+  const markSeenQr = (cleanId) => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QR_OFFLINE_SEEN_KEY) || '{}');
+      const key = getTodayKey();
+      const nextSet = new Set(Array.isArray(raw[key]) ? raw[key] : []);
+      nextSet.add(cleanId);
+      const keys = Object.keys(raw).sort().slice(-3);
+      const trimmed = {};
+      for (const k of keys) trimmed[k] = raw[k];
+      trimmed[key] = Array.from(nextSet);
+      localStorage.setItem(QR_OFFLINE_SEEN_KEY, JSON.stringify(trimmed));
+    } catch {}
+  };
 
   const readQueue = () => {
     try {
@@ -71,6 +110,18 @@ export default function Home() {
     writeQueue([...current, { ...payload, queuedAt: new Date().toISOString() }]);
   };
 
+  const clearOfflineQueueToday = () => {
+    if (!confirm('Hapus semua data absensi tertunda di perangkat ini?')) return;
+    writeQueue([]);
+    try {
+      const raw = JSON.parse(localStorage.getItem(QR_OFFLINE_SEEN_KEY) || '{}');
+      delete raw[getTodayKey()];
+      localStorage.setItem(QR_OFFLINE_SEEN_KEY, JSON.stringify(raw));
+    } catch {}
+    setStatus('🗑️ Antrean offline hari ini sudah dibersihkan.');
+    setStatusType('');
+  };
+
   const syncOfflineQueue = async () => {
     const current = readQueue();
     if (current.length === 0 || syncingQueue) return;
@@ -90,7 +141,9 @@ export default function Home() {
           }),
         });
         const data = await res.json();
-        if (res.ok && data?.success) {
+        const isDuplicateMsg =
+          typeof data?.message === 'string' && data.message.toLowerCase().includes('sudah');
+        if (res.ok && (data?.success || isDuplicateMsg)) {
           syncedCount += 1;
         } else {
           remaining.push(item);
@@ -128,7 +181,7 @@ export default function Home() {
   useEffect(() => {
     return () => {
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+      if (holdIntervalRef.current) clearInterval(holdIntervalRef.current);
       if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
       stopCameraInternal();
     };
@@ -204,38 +257,51 @@ export default function Home() {
     }
   };
 
-  const clearHoldTimer = () => {
+  const stopHoldTracking = (resetScale = true) => {
+    holdingRef.current = false;
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
+    if (holdIntervalRef.current) {
+      clearInterval(holdIntervalRef.current);
+      holdIntervalRef.current = null;
+    }
+    setHoldSeconds(0);
+    if (resetScale) setLogoScale(1);
   };
 
-  const handleLogoPointerDown = (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    holdTriggeredRef.current = false;
-    clearHoldTimer();
-    setLogoScale(1.12);
+  const startHoldTracking = (e) => {
+    if (e && 'button' in e && e.button !== 0) return;
+    if (holdingRef.current) return;
 
+    holdingRef.current = true;
+    holdTriggeredRef.current = false;
+    holdStartRef.current = Date.now();
+    setHoldSeconds(0);
+    setLogoScale(1.14);
+
+    if (holdIntervalRef.current) clearInterval(holdIntervalRef.current);
+    holdIntervalRef.current = setInterval(() => {
+      const elapsed = Math.min(
+        HOLD_SECONDS_MAX,
+        Math.floor((Date.now() - holdStartRef.current) / 1000)
+      );
+      setHoldSeconds(elapsed);
+    }, 200);
+
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
     holdTimerRef.current = setTimeout(() => {
       holdTriggeredRef.current = true;
+      setHoldSeconds(HOLD_SECONDS_MAX);
       setLogoScale(1.3);
-      if (navTimerRef.current) clearTimeout(navTimerRef.current);
-      navTimerRef.current = setTimeout(() => {
-        try {
-          router.push('/admin');
-        } catch {
-          window.location.assign('/admin');
-        }
-      }, 200);
+      stopHoldTracking(false);
+      try {
+        window.location.assign('/admin');
+      } catch {
+        router.push('/admin');
+      }
     }, HOLD_DURATION_MS);
-  };
-
-  const handleLogoPointerEnd = () => {
-    clearHoldTimer();
-    if (!holdTriggeredRef.current) {
-      setLogoScale(1);
-    }
   };
 
   const umatTersaring =
@@ -350,6 +416,15 @@ export default function Home() {
         setLoadingId(null);
       }
     } catch {
+      const alreadyQueued = readQueue().some(
+        (item) => item.action === 'simpanAbsensi' && item.data?.idUmat === umat.id
+      );
+      if (alreadyQueued) {
+        setStatus(`ℹ️ ${umat.nama} sudah tercatat di antrean offline hari ini.`);
+        setStatusType('error');
+        setLoadingId(null);
+        return;
+      }
       enqueueOffline({ action: 'simpanAbsensi', client_tx_id: clientTxId, data: dataPayload });
       setHadirSet((prev) => new Set(prev).add(umat.id));
       setStatus('📥 Koneksi terputus. Absensi disimpan di antrean lokal dan akan otomatis sinkron.');
@@ -366,6 +441,15 @@ export default function Home() {
       isScanningRef.current = false;
       return;
     }
+
+    const now = Date.now();
+    const lastTime = recentQrScanRef.current.get(cleanId) || 0;
+    if (source === 'camera' && now - lastTime < 8000) {
+      isScanningRef.current = false;
+      return;
+    }
+    recentQrScanRef.current.set(cleanId, now);
+
     if (!kegiatanHariIni || !kegiatanHariIni.valid) {
       setStatus('⚠️ Tidak ada kegiatan aktif.');
       setStatusType('error');
@@ -426,7 +510,21 @@ export default function Home() {
         }, 1000);
       }
     } catch {
+      const seenSet = readSeenQrSet();
+      const alreadyQueued = readQueue().some(
+        (item) => item.action === 'prosesCheckinQR' && item.data?.idUmatScan === cleanId
+      );
+      if (seenSet.has(cleanId) || alreadyQueued) {
+        setStatus(`ℹ️ ID ${cleanId} sudah tercatat di antrean offline hari ini.`);
+        setStatusType('error');
+        setQrInput('');
+        setTimeout(() => {
+          isScanningRef.current = false;
+        }, 1000);
+        return;
+      }
       enqueueOffline({ action: 'prosesCheckinQR', client_tx_id: clientTxId, data: dataPayload });
+      markSeenQr(cleanId);
       setScanCount((prev) => prev + 1);
       setLastScan({ nama: cleanId, id: cleanId, time: new Date() });
       setStatus('📥 Koneksi terputus. Check-in QR disimpan di antrean lokal.');
@@ -561,20 +659,24 @@ export default function Home() {
               if (logoSrc !== LOGO_FALLBACK) setLogoSrc(LOGO_FALLBACK);
             }}
             onContextMenu={(e) => e.preventDefault()}
-            onPointerDown={handleLogoPointerDown}
-            onPointerUp={handleLogoPointerEnd}
-            onPointerCancel={handleLogoPointerEnd}
-            onPointerLeave={handleLogoPointerEnd}
+            onPointerDown={startHoldTracking}
+            onPointerUp={() => stopHoldTracking(!holdTriggeredRef.current)}
+            onPointerCancel={() => stopHoldTracking(!holdTriggeredRef.current)}
             style={{
               ...styles.logo,
+              touchAction: 'none',
               transform: `scale(${logoScale})`,
               transition: 'transform 0.2s ease-out',
               cursor: 'pointer',
-              pointerEvents: 'auto',
               position: 'relative',
               zIndex: 2,
             }}
           />
+          {holdSeconds > 0 && (
+            <div style={styles.holdHint}>
+              Membuka Panel Panitia... {holdSeconds}/{HOLD_SECONDS_MAX} dtk
+            </div>
+          )}
           <h1 style={styles.headerTitle}>Absensi Kehadiran</h1>
           <p style={styles.headerSubtitle}>Vihara Karuna Mukti, Bandung</p>
         </div>
@@ -583,14 +685,24 @@ export default function Home() {
           {pendingQueue.length > 0 && (
             <div style={styles.queueBanner}>
               <span>📥 <strong>{pendingQueue.length}</strong> data absensi menunggu sinkronisasi</span>
-              <button
-                type="button"
-                onClick={syncOfflineQueue}
-                disabled={syncingQueue}
-                style={styles.btnSync}
-              >
-                {syncingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={syncOfflineQueue}
+                  disabled={syncingQueue}
+                  style={styles.btnSync}
+                >
+                  {syncingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearOfflineQueueToday}
+                  disabled={syncingQueue}
+                  style={styles.btnClearQueue}
+                >
+                  Reset
+                </button>
+              </div>
             </div>
           )}
 
@@ -640,6 +752,8 @@ export default function Home() {
             <div style={styles.section}>
               <input
                 ref={namaInputRef}
+                id="cari-nama-umat"
+                name="cariNama"
                 type="text"
                 value={nama}
                 onChange={(e) => {
@@ -742,6 +856,8 @@ export default function Home() {
                   <form onSubmit={handleQrManualSubmit}>
                     <input
                       ref={qrInputRef}
+                      id="manual-id-qr"
+                      name="manualIdQr"
                       type="text"
                       value={qrInput}
                       onChange={(e) => {
@@ -797,12 +913,14 @@ const styles = {
   container: { minHeight: '100vh', backgroundColor: '#F4F7F5', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' },
   card: { backgroundColor: '#FFFFFF', borderRadius: '16px', maxWidth: '520px', width: '100%', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.15)', overflow: 'hidden' },
   header: { backgroundColor: '#5B7060', padding: '32px 24px', textAlign: 'center' },
-  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'manipulation', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
+  logo: { width: '80px', height: '80px', marginBottom: '12px', filter: 'brightness(0) invert(1)', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
+  holdHint: { color: '#FDF6E3', fontSize: '12px', marginBottom: '8px', opacity: 0.92 },
   headerTitle: { color: '#FFFFFF', fontSize: '28px', fontWeight: '700', margin: '0 0 8px 0' },
   headerSubtitle: { color: '#D4E0D8', fontSize: '15px', margin: 0, fontStyle: 'italic' },
   body: { padding: '24px' },
   queueBanner: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', backgroundColor: '#FDF6E3', border: '1px solid #D4AF37', borderRadius: '10px', padding: '12px 14px', marginBottom: '16px', color: '#5B7060', fontSize: '14px', flexWrap: 'wrap' },
   btnSync: { padding: '8px 14px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700' },
+  btnClearQueue: { padding: '8px 12px', backgroundColor: '#FFFFFF', color: '#C0392B', border: '1px solid #C0392B', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600' },
   infoBox: { backgroundColor: '#FDF6E3', border: '2px solid #D4AF37', borderRadius: '12px', padding: '20px', marginBottom: '24px' },
   infoLabel: { color: '#6F6143', fontSize: '12px', fontWeight: '700', letterSpacing: '1px', marginBottom: '8px' },
   infoNama: { color: '#5B7060', fontSize: '24px', fontWeight: '700', marginBottom: '4px' },
