@@ -7,7 +7,7 @@ const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
 const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
 const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
-const HOLD_DURATION_MS = 3000;
+const HOLD_DURATION_MS = 5000;
 
 const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -213,8 +213,6 @@ export default function Home() {
 
   const handleLogoPointerDown = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    // Kunci pointer ke elemen agar tidak terganggu scroll/gesture
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
     holdTriggeredRef.current = false;
     clearHoldTimer();
     setLogoScale(1.12);
@@ -233,12 +231,11 @@ export default function Home() {
     }, HOLD_DURATION_MS);
   };
 
-  const handleLogoPointerEnd = (e) => {
+  const handleLogoPointerEnd = () => {
     clearHoldTimer();
     if (!holdTriggeredRef.current) {
       setLogoScale(1);
     }
-    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
   };
 
   const umatTersaring =
@@ -567,6 +564,7 @@ export default function Home() {
             onPointerDown={handleLogoPointerDown}
             onPointerUp={handleLogoPointerEnd}
             onPointerCancel={handleLogoPointerEnd}
+            onPointerLeave={handleLogoPointerEnd}
             style={{
               ...styles.logo,
               transform: `scale(${logoScale})`,
@@ -799,7 +797,7 @@ const styles = {
   container: { minHeight: '100vh', backgroundColor: '#F4F7F5', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' },
   card: { backgroundColor: '#FFFFFF', borderRadius: '16px', maxWidth: '520px', width: '100%', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.15)', overflow: 'hidden' },
   header: { backgroundColor: '#5B7060', padding: '32px 24px', textAlign: 'center' },
-  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
+  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'manipulation', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
   headerTitle: { color: '#FFFFFF', fontSize: '28px', fontWeight: '700', margin: '0 0 8px 0' },
   headerSubtitle: { color: '#D4E0D8', fontSize: '15px', margin: 0, fontStyle: 'italic' },
   body: { padding: '24px' },
