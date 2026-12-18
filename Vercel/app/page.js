@@ -7,6 +7,7 @@ const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
 const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
 const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
+const HOLD_DURATION_MS = 3000;
 
 const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -30,11 +31,8 @@ export default function Home() {
   const [scanCount, setScanCount] = useState(0);
   const [lastScan, setLastScan] = useState(null);
 
-  const [tapCount, setTapCount] = useState(0);
   const [logoScale, setLogoScale] = useState(1);
   const [logoSrc, setLogoSrc] = useState(LOGO_LOCAL);
-  const TAP_THRESHOLD = 5;
-  const TAP_TIMEOUT = 3000;
 
   const [geoConfig, setGeoConfig] = useState(null);
   const [pendingQueue, setPendingQueue] = useState([]);
@@ -45,10 +43,10 @@ export default function Home() {
   const isScanningRef = useRef(false);
   const namaInputRef = useRef(null);
   const qrInputRef = useRef(null);
-  const lastTapTimeRef = useRef(0);
-  const tapTimeoutRef = useRef(null);
+  const holdTimerRef = useRef(null);
+  const navTimerRef = useRef(null);
+  const holdTriggeredRef = useRef(false);
   const cameraStartRef = useRef(null);
-  const touchHandledRef = useRef(false);
 
   const readQueue = () => {
     try {
@@ -70,8 +68,7 @@ export default function Home() {
   const enqueueOffline = (payload) => {
     const current = readQueue();
     if (current.some((item) => item.client_tx_id === payload.client_tx_id)) return;
-    const next = [...current, { ...payload, queuedAt: new Date().toISOString() }];
-    writeQueue(next);
+    writeQueue([...current, { ...payload, queuedAt: new Date().toISOString() }]);
   };
 
   const syncOfflineQueue = async () => {
@@ -130,7 +127,8 @@ export default function Home() {
 
   useEffect(() => {
     return () => {
-      if (tapTimeoutRef.current) clearTimeout(tapTimeoutRef.current);
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
       if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
       stopCameraInternal();
     };
@@ -149,18 +147,6 @@ export default function Home() {
       if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
     };
   }, [cameraActive]);
-
-  useEffect(() => {
-    if (tapCount >= TAP_THRESHOLD) {
-      setTapCount(0);
-      if (tapTimeoutRef.current) clearTimeout(tapTimeoutRef.current);
-      setLogoScale(1.3);
-      const navTimer = setTimeout(() => {
-        router.push('/admin');
-      }, 300);
-      return () => clearTimeout(navTimer);
-    }
-  }, [tapCount, router]);
 
   const muatDataAwal = async () => {
     let nextKegiatan = null;
@@ -218,33 +204,41 @@ export default function Home() {
     }
   };
 
-  const registerLogoTap = () => {
-    const now = Date.now();
-    const timeSinceLastTap = now - lastTapTimeRef.current;
-    if (timeSinceLastTap > TAP_TIMEOUT) setTapCount(1);
-    else setTapCount((prev) => prev + 1);
-    lastTapTimeRef.current = now;
-    setLogoScale(1.15);
-    setTimeout(() => setLogoScale(1), 150);
-    if (tapTimeoutRef.current) clearTimeout(tapTimeoutRef.current);
-    tapTimeoutRef.current = setTimeout(() => setTapCount(0), TAP_TIMEOUT);
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
   };
 
-  const handleLogoTouchEnd = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    touchHandledRef.current = true;
-    registerLogoTap();
-    setTimeout(() => {
-      touchHandledRef.current = false;
-    }, 350);
+  const handleLogoPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Kunci pointer ke elemen agar tidak terganggu scroll/gesture
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+    holdTriggeredRef.current = false;
+    clearHoldTimer();
+    setLogoScale(1.12);
+
+    holdTimerRef.current = setTimeout(() => {
+      holdTriggeredRef.current = true;
+      setLogoScale(1.3);
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+      navTimerRef.current = setTimeout(() => {
+        try {
+          router.push('/admin');
+        } catch {
+          window.location.assign('/admin');
+        }
+      }, 200);
+    }, HOLD_DURATION_MS);
   };
 
-  const handleLogoClick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (touchHandledRef.current) return;
-    registerLogoTap();
+  const handleLogoPointerEnd = (e) => {
+    clearHoldTimer();
+    if (!holdTriggeredRef.current) {
+      setLogoScale(1);
+    }
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
   };
 
   const umatTersaring =
@@ -565,17 +559,23 @@ export default function Home() {
           <img
             src={logoSrc}
             alt="Logo Vihara Karuna Mukti"
+            draggable={false}
             onError={() => {
               if (logoSrc !== LOGO_FALLBACK) setLogoSrc(LOGO_FALLBACK);
             }}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleLogoPointerDown}
+            onPointerUp={handleLogoPointerEnd}
+            onPointerCancel={handleLogoPointerEnd}
             style={{
               ...styles.logo,
               transform: `scale(${logoScale})`,
-              transition: 'transform 0.15s ease-out',
+              transition: 'transform 0.2s ease-out',
               cursor: 'pointer',
+              pointerEvents: 'auto',
+              position: 'relative',
+              zIndex: 2,
             }}
-            onClick={handleLogoClick}
-            onTouchEnd={handleLogoTouchEnd}
           />
           <h1 style={styles.headerTitle}>Absensi Kehadiran</h1>
           <p style={styles.headerSubtitle}>Vihara Karuna Mukti, Bandung</p>
@@ -799,7 +799,7 @@ const styles = {
   container: { minHeight: '100vh', backgroundColor: '#F4F7F5', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' },
   card: { backgroundColor: '#FFFFFF', borderRadius: '16px', maxWidth: '520px', width: '100%', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.15)', overflow: 'hidden' },
   header: { backgroundColor: '#5B7060', padding: '32px 24px', textAlign: 'center' },
-  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'manipulation', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
+  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
   headerTitle: { color: '#FFFFFF', fontSize: '28px', fontWeight: '700', margin: '0 0 8px 0' },
   headerSubtitle: { color: '#D4E0D8', fontSize: '15px', margin: 0, fontStyle: 'italic' },
   body: { padding: '24px' },
@@ -851,5 +851,5 @@ const styles = {
   cameraHintLoading: { textAlign: 'center', color: '#5B7060', fontSize: '14px', fontWeight: '600', marginTop: '12px', marginBottom: '12px', padding: '10px', backgroundColor: '#F0F4F1', borderRadius: '8px' },
   btnStopCamera: { width: '100%', padding: '14px', fontSize: '15px', fontWeight: '600', color: '#C0392B', backgroundColor: '#FFFFFF', border: '2px solid #C0392B', borderRadius: '10px', cursor: 'pointer' },
   manualSection: { marginTop: '20px' },
-  dividerText: { textAlign: 'center', color: '#5B7060', fontSize: '13px', fontStyle: 'italic', marginBottom: '12px' }
+  dividerText: { textAlign: 'center', color: '#5B7060', fontSize: '13px', fontStyle: 'italic', marginBottom: '12px' },
 };
