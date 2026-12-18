@@ -854,4 +854,4 @@ const styles = {
   manualSection: { marginTop: '20px' },
   dividerText: { textAlign: 'center', color: '#5B7060', fontSize: '13px', fontStyle: 'italic', marginBottom: '12px' },
 };
-```[cite: 2, 3, 7]
+
