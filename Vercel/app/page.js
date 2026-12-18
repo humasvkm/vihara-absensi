@@ -7,7 +7,7 @@ const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
 const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
 const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
-const HOLD_DURATION_MS = 5000;
+const HOLD_DURATION_MS = 3000;
 
 const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
