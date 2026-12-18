@@ -388,26 +388,78 @@ export default function AdminPage() {
 
   return (
     <main style={styles.container}>
-      <style>{`
-        @media print {
-          body * { visibility: hidden; }
-          .print-area, .print-area * { visibility: visible; }
-          .print-area {
-            position: static;
-            width: 100%;
-            padding: 0;
-            transform: none;
-          }
-          .no-print { display: none !important; }
-          @page { size: A4 portrait; margin: 10mm 12mm; }
-          .print-area h2 { font-size: 20px !important; margin: 10px 0 !important; }
-          .print-area table { font-size: 12px !important; }
-          .print-area th { padding: 8px 10px !important; font-size: 12px !important; }
-          .print-area td { padding: 7px 10px !important; font-size: 12px !important; }
-          tr { page-break-inside: avoid; }
-          thead { display: table-header-group; }
-        }
-      `}</style>
+<style>{`
+  @media print {
+    @page {
+      size: A4 portrait;
+      margin: 10mm 12mm;
+    }
+
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #FFFFFF !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    /* Sembunyikan seluruh elemen di luar .print-area dari layout (bukan sekadar visibility: hidden) */
+    body * {
+      visibility: hidden;
+    }
+
+    .print-area,
+    .print-area * {
+      visibility: visible;
+    }
+
+    .print-area {
+      position: fixed;
+      inset: 0;
+      width: 100% !important;
+      max-width: 100% !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #FFFFFF !important;
+      box-sizing: border-box !important;
+    }
+
+    .no-print {
+      display: none !important;
+    }
+
+    /* Rapatkan sedikit ukuran agar 10 besar + Wajah Baru + Ringkasan + Keterangan muat 1 halaman A4 */
+    .print-area h2 {
+      font-size: 18px !important;
+      margin: 6px 0 4px 0 !important;
+    }
+
+    .print-area table {
+      width: 100% !important;
+      font-size: 11px !important;
+    }
+
+    .print-area th {
+      padding: 6px 8px !important;
+      font-size: 11px !important;
+    }
+
+    .print-area td {
+      padding: 5px 8px !important;
+      font-size: 11px !important;
+    }
+
+    .print-area tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .print-area thead {
+      display: table-header-group;
+    }
+  }
+`}</style>
+
 
       <div style={styles.cardWide}>
         <div style={styles.header}>
