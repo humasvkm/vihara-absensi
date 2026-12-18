@@ -7,6 +7,7 @@ const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
 const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
 const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
+const HOLD_DURATION_MS = 5000;
 
 const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -32,8 +33,6 @@ export default function Home() {
 
   const [logoScale, setLogoScale] = useState(1);
   const [logoSrc, setLogoSrc] = useState(LOGO_LOCAL);
-  const TAP_THRESHOLD = 5;
-  const TAP_TIMEOUT = 3000;
 
   const [geoConfig, setGeoConfig] = useState(null);
   const [pendingQueue, setPendingQueue] = useState([]);
@@ -44,11 +43,9 @@ export default function Home() {
   const isScanningRef = useRef(false);
   const namaInputRef = useRef(null);
   const qrInputRef = useRef(null);
-  const lastTapTimeRef = useRef(0);
-  const tapCounterRef = useRef(0);
-  const tapResetTimerRef = useRef(null);
+  const holdTimerRef = useRef(null);
   const navTimerRef = useRef(null);
-  const logoScaleTimerRef = useRef(null);
+  const holdTriggeredRef = useRef(false);
   const cameraStartRef = useRef(null);
 
   const readQueue = () => {
@@ -130,9 +127,8 @@ export default function Home() {
 
   useEffect(() => {
     return () => {
-      if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
       if (navTimerRef.current) clearTimeout(navTimerRef.current);
-      if (logoScaleTimerRef.current) clearTimeout(logoScaleTimerRef.current);
       if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
       stopCameraInternal();
     };
@@ -208,33 +204,22 @@ export default function Home() {
     }
   };
 
-  const handleLogoTrigger = (e) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
     }
+  };
 
-    const now = Date.now();
-    if (now - lastTapTimeRef.current > TAP_TIMEOUT) {
-      tapCounterRef.current = 0;
-    }
-    lastTapTimeRef.current = now;
-    tapCounterRef.current += 1;
+  const handleLogoPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    holdTriggeredRef.current = false;
+    clearHoldTimer();
+    setLogoScale(1.12);
 
-    setLogoScale(1.15);
-    if (logoScaleTimerRef.current) clearTimeout(logoScaleTimerRef.current);
-    logoScaleTimerRef.current = setTimeout(() => setLogoScale(1), 150);
-
-    if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
-    tapResetTimerRef.current = setTimeout(() => {
-      tapCounterRef.current = 0;
-    }, TAP_TIMEOUT);
-
-    if (tapCounterRef.current >= TAP_THRESHOLD) {
-      tapCounterRef.current = 0;
-      if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
+    holdTimerRef.current = setTimeout(() => {
+      holdTriggeredRef.current = true;
       setLogoScale(1.3);
-
       if (navTimerRef.current) clearTimeout(navTimerRef.current);
       navTimerRef.current = setTimeout(() => {
         try {
@@ -242,7 +227,14 @@ export default function Home() {
         } catch {
           window.location.assign('/admin');
         }
-      }, 250);
+      }, 200);
+    }, HOLD_DURATION_MS);
+  };
+
+  const handleLogoPointerEnd = () => {
+    clearHoldTimer();
+    if (!holdTriggeredRef.current) {
+      setLogoScale(1);
     }
   };
 
@@ -564,14 +556,19 @@ export default function Home() {
           <img
             src={logoSrc}
             alt="Logo Vihara Karuna Mukti"
+            draggable={false}
             onError={() => {
               if (logoSrc !== LOGO_FALLBACK) setLogoSrc(LOGO_FALLBACK);
             }}
-            onClick={handleLogoTrigger}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={handleLogoPointerDown}
+            onPointerUp={handleLogoPointerEnd}
+            onPointerCancel={handleLogoPointerEnd}
+            onPointerLeave={handleLogoPointerEnd}
             style={{
               ...styles.logo,
               transform: `scale(${logoScale})`,
-              transition: 'transform 0.15s ease-out',
+              transition: 'transform 0.2s ease-out',
               cursor: 'pointer',
               pointerEvents: 'auto',
               position: 'relative',
@@ -854,4 +851,3 @@ const styles = {
   manualSection: { marginTop: '20px' },
   dividerText: { textAlign: 'center', color: '#5B7060', fontSize: '13px', fontStyle: 'italic', marginBottom: '12px' },
 };
-
