@@ -1,1014 +1,857 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Html5Qrcode } from 'html5-qrcode';
 
 const LOGO_LOCAL = '/VKM LOGO.png';
 const LOGO_FALLBACK = 'https://lh3.googleusercontent.com/d/1XAFp_h5DcJzjLW63Wq0oiQfGGHSL18sG=s0';
-const ADMIN_PIN = '123456';
-// Tahun filter: dari tahun mulai dipakai s/d 3 tahun ke depan (otomatis menyesuaikan)
-const TAHUN_MULAI = 2026;
-const TAHUN_OPTIONS = (() => {
-  const akhir = new Date().getFullYear() + 3;
-  const list = [];
-  for (let y = TAHUN_MULAI; y <= akhir; y++) list.push(y);
-  return list;
-})();
+const OFFLINE_QUEUE_KEY = 'vkm_absensi_offline_queue_v1';
+const CACHE_DATA_KEY = 'vkm_absensi_cache_v1';
 
-export default function AdminPage() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [pin, setPin] = useState('');
-  const [pinError, setPinError] = useState('');
-  const [activeTab, setActiveTab] = useState('live');
+const createTxId = () => `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+export default function Home() {
+  const router = useRouter();
+
+  const [metode, setMetode] = useState('cari');
+  const [nama, setNama] = useState('');
+  const [daftarUmat, setDaftarUmat] = useState([]);
+  const [kegiatanHariIni, setKegiatanHariIni] = useState(null);
+  const [status, setStatus] = useState('');
+  const [statusType, setStatusType] = useState('');
+  const [loadingId, setLoadingId] = useState(null);
+  const [hadirSet, setHadirSet] = useState(new Set());
+  const [qrInput, setQrInput] = useState('');
+  const [loadingQr, setLoadingQr] = useState(false);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [scanCount, setScanCount] = useState(0);
+  const [lastScan, setLastScan] = useState(null);
+
+  const [logoScale, setLogoScale] = useState(1);
   const [logoSrc, setLogoSrc] = useState(LOGO_LOCAL);
+  const TAP_THRESHOLD = 5;
+  const TAP_TIMEOUT = 3000;
 
-  const [kegiatanList, setKegiatanList] = useState([]);
-  const [loadingKegiatan, setLoadingKegiatan] = useState(false);
-  const [selectedKegiatan, setSelectedKegiatan] = useState('');
-  const [customNama, setCustomNama] = useState('');
-  const [tanggal, setTanggal] = useState('');
-  const [waktuMulai, setWaktuMulai] = useState('');
-  const [waktuSelesai, setWaktuSelesai] = useState('');
-  const [statusMsg, setStatusMsg] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [geoConfig, setGeoConfig] = useState(null);
+  const [pendingQueue, setPendingQueue] = useState([]);
+  const [syncingQueue, setSyncingQueue] = useState(false);
 
-  const [statistik, setStatistik] = useState(null);
-  const [loadingStatistik, setLoadingStatistik] = useState(false);
-  const [filter, setFilter] = useState({
-    periode: 'bulan',
-    bulan: new Date().getMonth() + 1,
-    tahun: new Date().getFullYear(),
-    jenisKegiatan: 'all',
-  });
+  const html5QrCodeRef = useRef(null);
+  const fallbackStreamRef = useRef(null);
+  const isScanningRef = useRef(false);
+  const namaInputRef = useRef(null);
+  const qrInputRef = useRef(null);
+  const lastTapTimeRef = useRef(0);
+  const tapCounterRef = useRef(0);
+  const tapResetTimerRef = useRef(null);
+  const navTimerRef = useRef(null);
+  const logoScaleTimerRef = useRef(null);
+  const cameraStartRef = useRef(null);
 
-  const [absensiHariIni, setAbsensiHariIni] = useState([]);
-  const [loadingAbsensi, setLoadingAbsensi] = useState(false);
-  const [searchNama, setSearchNama] = useState('');
-  const [loadingRingkasan, setLoadingRingkasan] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-
-  const [geoConfig, setGeoConfig] = useState({
-    enabled: false,
-    lat: -6.926116650622637,
-    lng: 107.60863387231466,
-    radius: 100,
-  });
-  const [loadingGeo, setLoadingGeo] = useState(false);
-  const [geoMsg, setGeoMsg] = useState('');
-
-  const [rankingData, setRankingData] = useState(null);
-  const [loadingRanking, setLoadingRanking] = useState(false);
-  const [rankingFilter, setRankingFilter] = useState({
-    periode: 'bulan',
-    bulan: new Date().getMonth() + 1,
-    tahun: new Date().getFullYear(),
-    jenisKegiatan: 'all',
-    topN: 10,
-  });
-
-  const NAMA_BULAN = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
-  ];
-  const intervalRef = useRef(null);
-
-  const postProxy = async (payload) => {
-    const res = await fetch('/api/proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data?.message || `HTTP ${res.status}`);
+  const readQueue = () => {
+    try {
+      const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
     }
-    return data;
   };
 
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setPinError('');
+  const writeQueue = (items) => {
     try {
-      const res = await fetch('/api/admin-auth', {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items));
+    } catch {}
+    setPendingQueue(items);
+  };
+
+  const enqueueOffline = (payload) => {
+    const current = readQueue();
+    if (current.some((item) => item.client_tx_id === payload.client_tx_id)) return;
+    writeQueue([...current, { ...payload, queuedAt: new Date().toISOString() }]);
+  };
+
+  const syncOfflineQueue = async () => {
+    const current = readQueue();
+    if (current.length === 0 || syncingQueue) return;
+    setSyncingQueue(true);
+    const remaining = [];
+    let syncedCount = 0;
+
+    for (const item of current) {
+      try {
+        const res = await fetch('/api/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: item.action,
+            client_tx_id: item.client_tx_id,
+            data: item.data,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data?.success) {
+          syncedCount += 1;
+        } else {
+          remaining.push(item);
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    writeQueue(remaining);
+    setSyncingQueue(false);
+    if (syncedCount > 0) {
+      setStatus(`✅ ${syncedCount} data absensi tertunda berhasil disinkronkan.`);
+      setStatusType('success');
+    }
+  };
+
+  useEffect(() => {
+    setPendingQueue(readQueue());
+    try {
+      const cached = JSON.parse(localStorage.getItem(CACHE_DATA_KEY) || 'null');
+      if (cached?.kegiatanHariIni) setKegiatanHariIni(cached.kegiatanHariIni);
+      if (Array.isArray(cached?.daftarUmat)) setDaftarUmat(cached.daftarUmat);
+    } catch {}
+
+    muatDataAwal();
+    muatGeoConfig();
+    syncOfflineQueue();
+
+    const onOnline = () => syncOfflineQueue();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+      if (logoScaleTimerRef.current) clearTimeout(logoScaleTimerRef.current);
+      if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
+      stopCameraInternal();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cameraActive) {
+      const timer = setTimeout(() => {
+        startCameraInternal();
+      }, 300);
+      cameraStartRef.current = timer;
+    } else {
+      stopCameraInternal();
+    }
+    return () => {
+      if (cameraStartRef.current) clearTimeout(cameraStartRef.current);
+    };
+  }, [cameraActive]);
+
+  const muatDataAwal = async () => {
+    let nextKegiatan = null;
+    let nextUmat = null;
+    try {
+      const resKeg = await fetch('/api/proxy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ action: 'getKegiatanHariIni' }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success) {
-          setIsAuthenticated(true);
-          setPin('');
-          return;
-        }
+      const kegData = await resKeg.json();
+      if (resKeg.ok && kegData.success && kegData.data) {
+        nextKegiatan = kegData.data;
+        setKegiatanHariIni(kegData.data);
       }
-    } catch {
-      // Fallback lokal jika endpoint /api/admin-auth belum dipasang
-    }
 
-    if (pin === ADMIN_PIN) {
-      setIsAuthenticated(true);
-      setPin('');
-    } else {
-      setPinError('PIN salah.');
-    }
-  };
+      const resUmat = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'getDaftarUmat' }),
+      });
+      const umatData = await resUmat.json();
+      if (resUmat.ok && umatData.success) {
+        nextUmat = umatData.data || [];
+        setDaftarUmat(nextUmat);
+      }
 
-  const parseResponse = (data) => {
-    if (!data) return null;
-    if (data.data && data.data.success !== undefined && data.data.data !== undefined) return data.data.data;
-    if (data.success !== undefined && data.data !== undefined) return data.data;
-    if (data.data !== undefined) return data.data;
-    return data;
-  };
-  const parseSuccess = (data) => {
-    if (!data) return false;
-    if (data.success === true) return true;
-    if (data.data && data.data.success === true) return true;
-    return false;
-  };
-  const parseMessage = (data) => {
-    if (!data) return '';
-    if (data.message) return data.message;
-    if (data.data && data.data.message) return data.data.message;
-    return '';
-  };
-
-  const muatKegiatan = async () => {
-    setLoadingKegiatan(true);
-    try {
-      const data = await postProxy({ action: 'getAllKegiatan' });
-      const parsed = parseResponse(data);
-      setKegiatanList(Array.isArray(parsed) ? parsed : []);
+      if (nextKegiatan || nextUmat) {
+        try {
+          localStorage.setItem(
+            CACHE_DATA_KEY,
+            JSON.stringify({
+              kegiatanHariIni: nextKegiatan ?? kegiatanHariIni,
+              daftarUmat: nextUmat ?? daftarUmat,
+            })
+          );
+        } catch {}
+      }
     } catch (error) {
-      console.error(error);
-      setKegiatanList([]);
-    } finally {
-      setLoadingKegiatan(false);
-    }
-  };
-
-  const muatStatistik = async (customFilter = filter) => {
-    setLoadingStatistik(true);
-    try {
-      const data = await postProxy({ action: 'getStatistikKehadiran', data: customFilter });
-      if (parseSuccess(data)) setStatistik(parseResponse(data));
-      else setStatistik(null);
-    } catch (error) {
-      console.error(error);
-      setStatistik(null);
-    } finally {
-      setLoadingStatistik(false);
-    }
-  };
-
-  const muatAbsensiHariIni = async () => {
-    setLoadingAbsensi(true);
-    try {
-      const data = await postProxy({ action: 'getAbsensiHariIni' });
-      const parsed = parseResponse(data);
-      setAbsensiHariIni(Array.isArray(parsed) ? parsed : []);
-      setLastRefresh(new Date());
-    } catch (error) {
-      console.error(error);
-      setAbsensiHariIni([]);
-    } finally {
-      setLoadingAbsensi(false);
-    }
-  };
-
-  const kirimRingkasan = async () => {
-    if (!confirm('Kirim ringkasan kegiatan hari ini ke Telegram?')) return;
-    setLoadingRingkasan(true);
-    setStatusMsg('Mengirim ringkasan...');
-    try {
-      const data = await postProxy({ action: 'kirimRingkasanTelegram' });
-      setStatusMsg(parseSuccess(data) ? '✅ ' + parseMessage(data) : '❌ ' + parseMessage(data));
-    } catch (error) {
-      setStatusMsg('❌ ' + (error?.message || 'Gagal terhubung.'));
-    } finally {
-      setLoadingRingkasan(false);
+      console.error('Gagal memuat data awal:', error);
     }
   };
 
   const muatGeoConfig = async () => {
-    setLoadingGeo(true);
     try {
-      const data = await postProxy({ action: 'getGeofencingConfig' });
-      if (parseSuccess(data)) setGeoConfig(parseResponse(data));
+      const res = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'getGeofencingConfig' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) setGeoConfig(data.data);
     } catch (error) {
-      console.error(error);
-    } finally {
-      setLoadingGeo(false);
+      console.error('Gagal memuat geo config:', error);
     }
   };
 
-  const simpanGeoConfig = async () => {
-    setLoadingGeo(true);
-    setGeoMsg('Menyimpan konfigurasi...');
-    try {
-      const data = await postProxy({ action: 'setGeofencingConfig', data: geoConfig });
-      if (parseSuccess(data)) setGeoMsg('✅ Konfigurasi Geofencing berhasil disimpan!');
-      else setGeoMsg('❌ Gagal: ' + parseMessage(data));
-    } catch (error) {
-      setGeoMsg('❌ ' + (error?.message || 'Gagal terhubung ke server.'));
-    } finally {
-      setLoadingGeo(false);
+  const handleLogoTrigger = (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    const now = Date.now();
+    if (now - lastTapTimeRef.current > TAP_TIMEOUT) {
+      tapCounterRef.current = 0;
+    }
+    lastTapTimeRef.current = now;
+    tapCounterRef.current += 1;
+
+    setLogoScale(1.15);
+    if (logoScaleTimerRef.current) clearTimeout(logoScaleTimerRef.current);
+    logoScaleTimerRef.current = setTimeout(() => setLogoScale(1), 150);
+
+    if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
+    tapResetTimerRef.current = setTimeout(() => {
+      tapCounterRef.current = 0;
+    }, TAP_TIMEOUT);
+
+    if (tapCounterRef.current >= TAP_THRESHOLD) {
+      tapCounterRef.current = 0;
+      if (tapResetTimerRef.current) clearTimeout(tapResetTimerRef.current);
+      setLogoScale(1.3);
+
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+      navTimerRef.current = setTimeout(() => {
+        try {
+          router.push('/admin');
+        } catch {
+          window.location.assign('/admin');
+        }
+      }, 250);
     }
   };
 
-  const gunakanLokasiSaya = () => {
-    if (!navigator.geolocation) {
-      setGeoMsg('❌ Browser tidak mendukung geolokasi.');
+  const umatTersaring =
+    nama.length >= 2
+      ? daftarUmat.filter((u) => u.nama.toLowerCase().includes(nama.toLowerCase())).slice(0, 10)
+      : [];
+
+  const resetSetelahSukses = (delay = 1500) => {
+    setTimeout(() => {
+      setNama('');
+      setStatus('');
+      setStatusType('');
+      setLoadingId(null);
+      if (namaInputRef.current) namaInputRef.current.focus();
+    }, delay);
+  };
+
+  const validasiLokasi = async () => {
+    if (!geoConfig || !geoConfig.enabled) return { allowed: true };
+    if (!navigator.geolocation) return { allowed: false, message: 'Browser tidak mendukung geolokasi.' };
+    try {
+      const position = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 0,
+        });
+      });
+      const geoRes = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cekGeofencing',
+          data: { userLat: position.coords.latitude, userLng: position.coords.longitude },
+        }),
+      });
+      const geoData = await geoRes.json();
+      return {
+        allowed: Boolean(geoData.allowed),
+        message: geoData.message,
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+      };
+    } catch (geoError) {
+      let msg = 'Gagal memvalidasi lokasi. ';
+      if (geoError.code === 1) msg += 'Izin lokasi ditolak.';
+      else if (geoError.code === 2) msg += 'Lokasi tidak tersedia.';
+      else if (geoError.code === 3) msg += 'Timeout.';
+      else msg += 'Coba lagi.';
+      return { allowed: false, message: msg };
+    }
+  };
+
+  const handleHadir = async (umat) => {
+    if (!kegiatanHariIni || !kegiatanHariIni.valid) {
+      setStatus('⚠️ Tidak ada kegiatan aktif hari ini.');
+      setStatusType('error');
       return;
     }
-    setGeoMsg('📍 Sedang mengambil lokasi...');
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setGeoConfig((prev) => ({
-          ...prev,
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-        }));
-        setGeoMsg('✅ Lokasi berhasil diambil! Klik "Simpan Konfigurasi".');
-      },
-      (error) => {
-        let msg = '❌ Gagal: ';
-        if (error.code === 1) msg += 'Izin lokasi ditolak.';
-        else if (error.code === 2) msg += 'Lokasi tidak tersedia.';
-        else if (error.code === 3) msg += 'Timeout.';
-        else msg += error.message;
-        setGeoMsg(msg);
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
-  };
+    if (hadirSet.has(umat.id) || loadingId === umat.id) return;
+    setLoadingId(umat.id);
+    setStatus('');
+    setStatusType('');
 
-  const muatRanking = async (customFilter = rankingFilter) => {
-    setLoadingRanking(true);
-    try {
-      const data = await postProxy({ action: 'getRankingUmat', data: customFilter });
-      if (parseSuccess(data)) setRankingData(parseResponse(data));
-      else setRankingData(null);
-    } catch (error) {
-      console.error(error);
-      setRankingData(null);
-    } finally {
-      setLoadingRanking(false);
-    }
-  };
-
-  const handlePrintRanking = () => {
-    window.print();
-  };
-
-  useEffect(() => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-    if (!isAuthenticated || activeTab !== 'live' || !autoRefresh) return;
-
-    const runRefresh = () => {
-      if (document.visibilityState === 'visible') {
-        muatAbsensiHariIni();
+    let userLat = null;
+    let userLng = null;
+    if (geoConfig && geoConfig.enabled) {
+      setStatus('📍 Memvalidasi lokasi...');
+      const geoResult = await validasiLokasi();
+      if (!geoResult.allowed) {
+        setStatus('❌ ' + geoResult.message);
+        setStatusType('error');
+        setLoadingId(null);
+        return;
       }
+      userLat = geoResult.lat;
+      userLng = geoResult.lng;
+    }
+
+    const clientTxId = createTxId();
+    const dataPayload = {
+      idUmat: umat.id,
+      nama: umat.nama,
+      noWa: umat.noWa || '',
+      idKegiatan: kegiatanHariIni.id,
+      namaKegiatan: kegiatanHariIni.nama,
+      metode: 'Manual_Input',
     };
+    if (userLat !== null) {
+      dataPayload.userLat = userLat;
+      dataPayload.userLng = userLng;
+    }
 
-    runRefresh();
-    intervalRef.current = setInterval(runRefresh, 10000);
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [isAuthenticated, activeTab, autoRefresh]);
+    try {
+      const response = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'simpanAbsensi', client_tx_id: clientTxId, data: dataPayload }),
+      });
+      const result = await response.json();
+      if (response.ok && result.success) {
+        setHadirSet((prev) => new Set(prev).add(umat.id));
+        setStatus('✅ ' + result.message);
+        setStatusType('success');
+        resetSetelahSukses();
+      } else {
+        if (result.message && result.message.toLowerCase().includes('sudah')) {
+          setHadirSet((prev) => new Set(prev).add(umat.id));
+        }
+        setStatus('❌ ' + (result.message || 'Gagal menyimpan absensi.'));
+        setStatusType('error');
+        setLoadingId(null);
+      }
+    } catch {
+      enqueueOffline({ action: 'simpanAbsensi', client_tx_id: clientTxId, data: dataPayload });
+      setHadirSet((prev) => new Set(prev).add(umat.id));
+      setStatus('📥 Koneksi terputus. Absensi disimpan di antrean lokal dan akan otomatis sinkron.');
+      setStatusType('success');
+      resetSetelahSukses(2000);
+    }
+  };
 
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    if (activeTab === 'jadwal') muatKegiatan();
-    else if (activeTab === 'dashboard') muatStatistik(filter);
-    else if (activeTab === 'geofencing') muatGeoConfig();
-    else if (activeTab === 'ranking') muatRanking(rankingFilter);
-  }, [isAuthenticated, activeTab]);
+  const processQrScan = async (idUmatScan, source = 'camera') => {
+    if (isScanningRef.current) return;
+    isScanningRef.current = true;
+    const cleanId = idUmatScan ? idUmatScan.trim() : '';
+    if (!cleanId) {
+      isScanningRef.current = false;
+      return;
+    }
+    if (!kegiatanHariIni || !kegiatanHariIni.valid) {
+      setStatus('⚠️ Tidak ada kegiatan aktif.');
+      setStatusType('error');
+      isScanningRef.current = false;
+      return;
+    }
 
-  const handleAktifkan = async (e) => {
+    setLoadingQr(true);
+    setStatus('Memverifikasi... 🙏');
+    setStatusType('');
+
+    let userLat = null;
+    let userLng = null;
+    if (geoConfig && geoConfig.enabled) {
+      const geoResult = await validasiLokasi();
+      if (!geoResult.allowed) {
+        setStatus('❌ ' + geoResult.message);
+        setStatusType('error');
+        setLoadingQr(false);
+        isScanningRef.current = false;
+        return;
+      }
+      userLat = geoResult.lat;
+      userLng = geoResult.lng;
+    }
+
+    const clientTxId = createTxId();
+    const dataPayload = { idUmatScan: cleanId };
+    if (userLat !== null) {
+      dataPayload.userLat = userLat;
+      dataPayload.userLng = userLng;
+    }
+
+    try {
+      const response = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'prosesCheckinQR', client_tx_id: clientTxId, data: dataPayload }),
+      });
+      const result = await response.json();
+      if (response.ok && result.success) {
+        setScanCount((prev) => prev + 1);
+        setLastScan({ nama: result.nama, id: cleanId, time: new Date() });
+        setStatus('✅ ' + result.message);
+        setStatusType('success');
+        setQrInput('');
+        setTimeout(() => {
+          setStatus('');
+          setStatusType('');
+          isScanningRef.current = false;
+          if (source === 'manual' && qrInputRef.current) qrInputRef.current.focus();
+        }, 500);
+      } else {
+        setStatus('❌ ' + (result.message || 'QR tidak dikenali.'));
+        setStatusType('error');
+        setTimeout(() => {
+          isScanningRef.current = false;
+        }, 1000);
+      }
+    } catch {
+      enqueueOffline({ action: 'prosesCheckinQR', client_tx_id: clientTxId, data: dataPayload });
+      setScanCount((prev) => prev + 1);
+      setLastScan({ nama: cleanId, id: cleanId, time: new Date() });
+      setStatus('📥 Koneksi terputus. Check-in QR disimpan di antrean lokal.');
+      setStatusType('success');
+      setQrInput('');
+      setTimeout(() => {
+        isScanningRef.current = false;
+      }, 1000);
+    } finally {
+      setLoadingQr(false);
+    }
+  };
+
+  const cleanupScannerInstance = async () => {
+    if (html5QrCodeRef.current) {
+      try {
+        await html5QrCodeRef.current.stop();
+        html5QrCodeRef.current.clear();
+      } catch {}
+      html5QrCodeRef.current = null;
+    }
+  };
+
+  const startCameraInternal = async () => {
+    setCameraError('');
+    setCameraReady(false);
+
+    if (typeof Html5Qrcode === 'undefined') {
+      setCameraError('❌ Library QR scanner gagal dimuat. Refresh halaman.');
+      setCameraActive(false);
+      return;
+    }
+
+    const readerElement = document.getElementById('qr-reader');
+    if (!readerElement) {
+      setCameraError('Elemen kamera belum siap.');
+      setCameraActive(false);
+      return;
+    }
+
+    await cleanupScannerInstance();
+
+    const attempts = [
+      { facingMode: { exact: 'environment' } },
+      { facingMode: 'environment' },
+    ];
+
+    for (const constraints of attempts) {
+      try {
+        await cleanupScannerInstance();
+        const html5QrCode = new Html5Qrcode('qr-reader');
+        html5QrCodeRef.current = html5QrCode;
+        await Promise.race([
+          html5QrCode.start(
+            constraints,
+            { fps: 20, qrbox: { width: 200, height: 200 }, aspectRatio: 1.0 },
+            (decodedText) => {
+              processQrScan(decodedText, 'camera');
+            },
+            () => {}
+          ),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 5000)),
+        ]);
+        setCameraReady(true);
+        setStatus('📷 Kamera aktif. Arahkan QR Code ke kamera.');
+        setStatusType('');
+        return;
+      } catch {}
+    }
+
+    try {
+      await cleanupScannerInstance();
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      fallbackStreamRef.current = stream;
+      const videoElement = document.createElement('video');
+      videoElement.srcObject = stream;
+      videoElement.autoplay = true;
+      videoElement.playsInline = true;
+      videoElement.style.width = '100%';
+      videoElement.style.borderRadius = '12px';
+      readerElement.innerHTML = '';
+      readerElement.appendChild(videoElement);
+      setCameraReady(true);
+      setStatus('📷 Kamera aktif (mode fallback).');
+      setStatusType('');
+    } catch (err3) {
+      setCameraError(
+        'Tidak dapat mengakses kamera: ' + (err3.name || 'Unknown') + '. Cek izin kamera di pengaturan browser.'
+      );
+      setCameraActive(false);
+    }
+  };
+
+  const stopCameraInternal = async () => {
+    if (fallbackStreamRef.current) {
+      fallbackStreamRef.current.getTracks().forEach((track) => track.stop());
+      fallbackStreamRef.current = null;
+    }
+    await cleanupScannerInstance();
+    const readerElement = document.getElementById('qr-reader');
+    if (readerElement) readerElement.innerHTML = '';
+    setCameraReady(false);
+  };
+
+  const handleMulaiScan = () => {
+    setCameraError('');
+    setCameraActive(true);
+  };
+  const handleStopScan = () => {
+    setCameraActive(false);
+  };
+
+  const handleQrManualSubmit = async (e) => {
     e.preventDefault();
-    if (!selectedKegiatan || !tanggal) {
-      setStatusMsg('⚠️ Pilih kegiatan dan tanggal.');
+    if (!qrInput.trim()) {
+      setStatus('⚠️ Masukkan ID Umat.');
+      setStatusType('error');
       return;
     }
-    if (selectedKegiatan === 'CUSTOM' && !customNama.trim()) {
-      setStatusMsg('⚠️ Isi nama kegiatan baru.');
-      return;
-    }
-    setLoading(true);
-    setStatusMsg('Memproses...');
-    try {
-      const data = await postProxy({
-        action: 'aktifkanKegiatan',
-        data: { idKegiatan: selectedKegiatan, customNama, tanggal, waktuMulai, waktuSelesai },
-      });
-      if (parseSuccess(data)) {
-        setStatusMsg('✅ ' + parseMessage(data));
-        setSelectedKegiatan('');
-        setCustomNama('');
-        setWaktuMulai('');
-        setWaktuSelesai('');
-        muatKegiatan();
-      } else {
-        setStatusMsg('❌ ' + parseMessage(data));
-      }
-    } catch (error) {
-      setStatusMsg('❌ ' + (error?.message || 'Gagal terhubung.'));
-    } finally {
-      setLoading(false);
-    }
+    await processQrScan(qrInput, 'manual');
   };
-
-  const handleNonaktifkan = async (idKegiatan, tanggalKegiatan) => {
-    if (!confirm('Yakin menonaktifkan kegiatan ini?')) return;
-    try {
-      const data = await postProxy({
-        action: 'nonaktifkanKegiatan',
-        data: { idKegiatan, tanggal: tanggalKegiatan },
-      });
-      if (parseSuccess(data)) {
-        setStatusMsg('✅ Kegiatan dinonaktifkan.');
-        muatKegiatan();
-      } else {
-        setStatusMsg('❌ ' + parseMessage(data));
-      }
-    } catch (error) {
-      setStatusMsg('❌ ' + (error?.message || 'Gagal terhubung.'));
-    }
-  };
-
-  const absensiTersaring = Array.isArray(absensiHariIni)
-    ? absensiHariIni.filter((a) => a.nama && a.nama.toLowerCase().includes(searchNama.toLowerCase()))
-    : [];
-  const formatWaktu = (date) =>
-    date ? date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-';
-
-  const legendItems = [
-    { ikon: '🌟', label: 'Umat Teladan', desc: 'Hadir 100% sesi' },
-    { ikon: '⭐', label: 'Umat Aktif', desc: 'Hadir ≥75% sesi' },
-    { ikon: '🔹', label: 'Umat Rutin', desc: 'Hadir ≥50% sesi' },
-    { ikon: '🌱', label: 'Wajah Baru', desc: 'Terdaftar di periode ini (kotak terpisah)' },
-  ];
-
-  const handleLogoError = () => {
-    if (logoSrc !== LOGO_FALLBACK) setLogoSrc(LOGO_FALLBACK);
-  };
-
-  if (!isAuthenticated) {
-    return (
-      <main style={styles.container}>
-        <div style={styles.card}>
-          <img src={logoSrc} alt="Logo Vihara Karuna Mukti" onError={handleLogoError} style={styles.logo} />
-          <h1 style={styles.title}>Panel Panitia</h1>
-          <p style={styles.subtitle}>Vihara Karuna Mukti, Bandung</p>
-          <form onSubmit={handleLogin} style={styles.form}>
-            <label style={styles.label}>🔐 Masukkan PIN Admin</label>
-            <input
-              type="password"
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder="6 digit PIN"
-              maxLength="6"
-              style={styles.input}
-              autoFocus
-            />
-            {pinError && <p style={styles.error}>{pinError}</p>}
-            <button type="submit" style={styles.button}>Masuk</button>
-          </form>
-          <Link href="/" style={styles.link}>← Kembali ke Halaman Absensi</Link>
-        </div>
-      </main>
-    );
-  }
 
   return (
     <main style={styles.container}>
-      <style>{`
-        @media print {
-          body * { visibility: hidden; }
-          .print-area, .print-area * { visibility: visible; }
-          .print-area {
-            position: static;
-            width: 100%;
-            padding: 0;
-            transform: none;
-          }
-          .no-print { display: none !important; }
-          @page { size: A4 portrait; margin: 10mm 12mm; }
-          .print-area h2 { font-size: 20px !important; margin: 10px 0 !important; }
-          .print-area table { font-size: 12px !important; }
-          .print-area th { padding: 8px 10px !important; font-size: 12px !important; }
-          .print-area td { padding: 7px 10px !important; font-size: 12px !important; }
-          tr { page-break-inside: avoid; }
-          thead { display: table-header-group; }
-        }
-      `}</style>
-
-      <div style={styles.cardWide}>
+      <div style={styles.card}>
         <div style={styles.header}>
-          <div>
-            <h1 style={styles.title}>Panel Panitia</h1>
-            <p style={styles.subtitle}>Kelola Kegiatan & Statistik Vihara</p>
-          </div>
-          <button onClick={() => setIsAuthenticated(false)} style={styles.logoutBtn}>🚪 Keluar</button>
+          <img
+            src={logoSrc}
+            alt="Logo Vihara Karuna Mukti"
+            onError={() => {
+              if (logoSrc !== LOGO_FALLBACK) setLogoSrc(LOGO_FALLBACK);
+            }}
+            onClick={handleLogoTrigger}
+            style={{
+              ...styles.logo,
+              transform: `scale(${logoScale})`,
+              transition: 'transform 0.15s ease-out',
+              cursor: 'pointer',
+              pointerEvents: 'auto',
+              position: 'relative',
+              zIndex: 2,
+            }}
+          />
+          <h1 style={styles.headerTitle}>Absensi Kehadiran</h1>
+          <p style={styles.headerSubtitle}>Vihara Karuna Mukti, Bandung</p>
         </div>
 
-        <div style={styles.tabs} className="no-print">
-          <button onClick={() => setActiveTab('live')} style={activeTab === 'live' ? styles.tabActive : styles.tab}>👥 Live Absensi</button>
-          <button onClick={() => setActiveTab('jadwal')} style={activeTab === 'jadwal' ? styles.tabActive : styles.tab}>📅 Jadwal</button>
-          <button onClick={() => setActiveTab('dashboard')} style={activeTab === 'dashboard' ? styles.tabActive : styles.tab}>📊 Dashboard</button>
-          <button onClick={() => setActiveTab('ranking')} style={activeTab === 'ranking' ? styles.tabActive : styles.tab}>🏆 Ranking</button>
-          <button onClick={() => setActiveTab('geofencing')} style={activeTab === 'geofencing' ? styles.tabActive : styles.tab}>📍 Geofencing</button>
-        </div>
+        <div style={styles.body}>
+          {pendingQueue.length > 0 && (
+            <div style={styles.queueBanner}>
+              <span>📥 <strong>{pendingQueue.length}</strong> data absensi menunggu sinkronisasi</span>
+              <button
+                type="button"
+                onClick={syncOfflineQueue}
+                disabled={syncingQueue}
+                style={styles.btnSync}
+              >
+                {syncingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}
+              </button>
+            </div>
+          )}
 
-        {activeTab === 'live' && (
-          <div>
-            <div style={styles.liveHeader}>
-              <div>
-                <h2 style={styles.sectionTitle}>👥 Kehadiran Hari Ini</h2>
-                <p style={styles.liveCount}>
-                  Total: <strong>{absensiHariIni.length}</strong> umat hadir
-                  {lastRefresh && (
-                    <span style={{ fontSize: '12px', color: '#5B7060', marginLeft: '12px' }}>
-                      (Update: {formatWaktu(lastRefresh)})
-                    </span>
-                  )}
-                </p>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', color: '#5B7060', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={autoRefresh}
-                    onChange={(e) => setAutoRefresh(e.target.checked)}
-                    style={{ accentColor: '#5B7060' }}
-                  />
-                  Auto-refresh
-                </label>
-                <button onClick={muatAbsensiHariIni} disabled={loadingAbsensi} style={styles.btnRefresh}>
-                  {loadingAbsensi ? '⏳' : '🔄'} Refresh
-                </button>
-                <button onClick={kirimRingkasan} disabled={loadingRingkasan} style={styles.btnTelegram}>
-                  {loadingRingkasan ? '⏳ Mengirim...' : '📤 Kirim Ringkasan'}
-                </button>
-              </div>
-            </div>
-            <div style={styles.searchBox}>
-              <input
-                type="text"
-                value={searchNama}
-                onChange={(e) => setSearchNama(e.target.value)}
-                placeholder="🔍 Ketik nama umat..."
-                style={styles.input}
-              />
-            </div>
-            {absensiTersaring.length === 0 ? (
-              <div style={styles.emptyState}>
-                {searchNama
-                  ? 'Tidak ada umat dengan nama tersebut.'
-                  : loadingAbsensi
-                  ? 'Memuat data...'
-                  : 'Belum ada umat yang absen hari ini.'}
-              </div>
+          <div style={styles.infoBox}>
+            <div style={styles.infoLabel}>📅 KEGIATAN HARI INI</div>
+            {kegiatanHariIni && kegiatanHariIni.valid ? (
+              <>
+                <div style={styles.infoNama}>{kegiatanHariIni.nama}</div>
+                <div style={styles.infoDetail}>
+                  {kegiatanHariIni.tanggal} | {kegiatanHariIni.waktu}
+                </div>
+              </>
             ) : (
-              <div style={styles.list}>
-                {absensiTersaring.map((a, idx) => (
-                  <div key={`${a.id || 'row'}-${a.waktu || idx}`} style={styles.liveCard}>
-                    <div style={styles.liveInfo}>
-                      <div style={styles.liveNama}>{a.nama}</div>
-                      <div style={styles.liveMeta}>
-                        {a.id} • {a.metode === 'QR_Scan' ? '📷 Scan QR' : '📝 Manual'}
-                      </div>
-                    </div>
-                    <div style={styles.liveTime}>{a.waktu}</div>
-                  </div>
-                ))}
-              </div>
+              <>
+                <div style={styles.infoNama}>🧘‍♂️ Tidak Ada Kegiatan Rutin</div>
+                <div style={styles.infoDetail}>Nikmati hari Anda dengan tenang.</div>
+                <div style={styles.infoJadwal}>🗓️ Jadwal: Minggu (08:00 - Puja Bakti) & Rabu (17:00 - Meditasi)</div>
+              </>
             )}
           </div>
-        )}
 
-        {activeTab === 'jadwal' && (
-          <div>
-            <section style={styles.section}>
-              <h2 style={styles.sectionTitle}>➕ Aktifkan Kegiatan</h2>
-              <form onSubmit={handleAktifkan} style={styles.formGrid}>
-                <div style={styles.formGroup}>
-                  <label style={styles.label}>Pilih Kegiatan</label>
-                  <select value={selectedKegiatan} onChange={(e) => setSelectedKegiatan(e.target.value)} style={styles.select}>
-                    <option value="">-- Pilih Kegiatan --</option>
-                    <option value="KGT-001">KGT-001 - PUJA BAKTI</option>
-                    <option value="KGT-002">KGT-002 - MEDITASI</option>
-                    <option value="KGT-003">KGT-003 - WAISAK</option>
-                    <option value="KGT-004">KGT-004 - MAGHA PUJA</option>
-                    <option value="KGT-005">KGT-005 - ASALHA PUJA (ASADHA)</option>
-                    <option value="KGT-006">KGT-006 - KATHINA</option>
-                    <option value="KGT-007">KGT-007 - PATTIDANA</option>
-                    <option value="KGT-008">KGT-008 - WANDANI</option>
-                    <option value="CUSTOM">✨ Lainnya (Kegiatan Baru)</option>
-                  </select>
+          <div style={styles.toggleContainer}>
+            <button
+              onClick={() => {
+                setMetode('cari');
+                setStatus('');
+                setStatusType('');
+              }}
+              style={metode === 'cari' ? styles.toggleActive : styles.toggle}
+            >
+              🔍 Cari Nama
+            </button>
+            <button
+              onClick={() => {
+                setMetode('scan');
+                setStatus('');
+                setStatusType('');
+                setQrInput('');
+              }}
+              style={metode === 'scan' ? styles.toggleActive : styles.toggle}
+            >
+              📷 Scan QR
+            </button>
+          </div>
+
+          {metode === 'cari' && (
+            <div style={styles.section}>
+              <input
+                ref={namaInputRef}
+                type="text"
+                value={nama}
+                onChange={(e) => {
+                  setNama(e.target.value);
+                  setStatus('');
+                  setStatusType('');
+                }}
+                placeholder="Ketik minimal 2 huruf..."
+                style={styles.input}
+                autoFocus
+              />
+              {umatTersaring.length > 0 && (
+                <div style={styles.resultList}>
+                  {umatTersaring.map((u) => {
+                    const sudahHadir = hadirSet.has(u.id);
+                    const isLoading = loadingId === u.id;
+                    return (
+                      <div key={u.id} style={sudahHadir ? styles.resultCardHadir : styles.resultCard}>
+                        <div style={styles.resultInfo}>
+                          <div style={styles.resultNama}>{u.nama}</div>
+                          <div style={styles.resultId}>{u.id}</div>
+                        </div>
+                        {sudahHadir ? (
+                          <span style={styles.badgeHadir}>✓ HADIR</span>
+                        ) : (
+                          <button
+                            onClick={() => handleHadir(u)}
+                            disabled={isLoading}
+                            style={isLoading ? styles.btnHadirDisabled : styles.btnHadir}
+                          >
+                            {isLoading ? '...' : 'HADIR'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                {selectedKegiatan === 'CUSTOM' && (
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Nama Kegiatan Baru</label>
+              )}
+              {nama.length >= 2 && umatTersaring.length === 0 && (
+                <p style={styles.noResult}>
+                  Nama tidak ditemukan. Silakan <strong>Daftar Umat Baru</strong>.
+                </p>
+              )}
+              {nama.length < 2 && <p style={styles.hint}>Ketik minimal 2 huruf untuk menampilkan daftar nama</p>}
+            </div>
+          )}
+
+          {metode === 'scan' && (
+            <div style={styles.section}>
+              {scanCount > 0 && (
+                <div style={styles.scanCounter}>
+                  📊 <strong>{scanCount}</strong> umat check-in via QR
+                </div>
+              )}
+              {lastScan && (
+                <div style={styles.lastScanCard}>
+                  <div style={styles.lastScanInfo}>
+                    <div style={styles.lastScanNama}>✅ {lastScan.nama}</div>
+                    <div style={styles.lastScanId}>
+                      ID: {lastScan.id} • {lastScan.time.toLocaleTimeString('id-ID')}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {cameraError && (
+                <div style={styles.errorBanner}>
+                  <p style={styles.status}>⚠️ {cameraError}</p>
+                </div>
+              )}
+              {!cameraActive ? (
+                <div style={styles.cameraPlaceholder}>
+                  <div style={styles.cameraIcon}>📷</div>
+                  <p style={styles.cameraText}>
+                    Buka kamera HP untuk scan QR Code ID Umat.
+                    <br />
+                    <span style={{ fontSize: '13px', color: '#5B7060' }}>
+                      Data tersimpan otomatis saat QR terdeteksi.
+                    </span>
+                  </p>
+                  <button onClick={handleMulaiScan} style={styles.btnCamera}>
+                    🎥 Mulai Scan dengan Kamera
+                  </button>
+                </div>
+              ) : (
+                <div style={styles.cameraWrapper}>
+                  <div
+                    id="qr-reader"
+                    style={{ width: '100%', borderRadius: '12px', overflow: 'hidden', minHeight: '200px', backgroundColor: '#000' }}
+                  />
+                  {cameraReady && <div style={styles.cameraHint}>🙏 Arahkan QR Code ID Umat ke kamera</div>}
+                  {!cameraReady && <div style={styles.cameraHintLoading}>⏳ Memulai kamera...</div>}
+                  <button onClick={handleStopScan} style={styles.btnStopCamera}>
+                    ⏹️ Hentikan Kamera
+                  </button>
+                </div>
+              )}
+              {!cameraActive && (
+                <div style={styles.manualSection}>
+                  <div style={styles.dividerText}>— atau masukkan ID manual —</div>
+                  <form onSubmit={handleQrManualSubmit}>
                     <input
+                      ref={qrInputRef}
                       type="text"
-                      value={customNama}
-                      onChange={(e) => setCustomNama(e.target.value)}
-                      placeholder="Contoh: Kelas Dhamma Remaja"
+                      value={qrInput}
+                      onChange={(e) => {
+                        setQrInput(e.target.value);
+                        setStatus('');
+                        setStatusType('');
+                      }}
+                      placeholder="Contoh: VKM-001"
                       style={styles.input}
                     />
-                  </div>
-                )}
-                <div style={styles.formRow}>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>📅 Tanggal</label>
-                    <input type="date" value={tanggal} onChange={(e) => setTanggal(e.target.value)} style={styles.input} required />
-                  </div>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Waktu Mulai</label>
-                    <input type="time" value={waktuMulai} onChange={(e) => setWaktuMulai(e.target.value)} style={styles.input} />
-                  </div>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Waktu Selesai</label>
-                    <input type="time" value={waktuSelesai} onChange={(e) => setWaktuSelesai(e.target.value)} style={styles.input} />
-                  </div>
-                </div>
-                <button type="submit" disabled={loading} style={loading ? styles.buttonDisabled : styles.button}>
-                  {loading ? 'Memproses...' : '✨ Aktifkan Kegiatan'}
-                </button>
-              </form>
-            </section>
-            <section style={styles.section}>
-              <h2 style={styles.sectionTitle}>📋 Daftar Kegiatan Aktif</h2>
-              {loadingKegiatan ? (
-                <p style={styles.loading}>Memuat...</p>
-              ) : kegiatanList.length === 0 ? (
-                <p style={styles.empty}>Belum ada kegiatan aktif.</p>
-              ) : (
-                <div style={styles.list}>
-                  {kegiatanList.map((k, idx) => (
-                    <div key={`${k.id}-${k.tanggal}-${idx}`} style={styles.listItem}>
-                      <div style={styles.listItemInfo}>
-                        <strong style={styles.listItemTitle}>{k.nama}</strong>
-                        <span style={styles.listItemMeta}>
-                          {k.id} • {k.tanggal} • {k.waktuMulai}-{k.waktuSelesai}
-                        </span>
-                      </div>
-                      <button onClick={() => handleNonaktifkan(k.id, k.tanggal)} style={styles.btnNonaktif}>
-                        Nonaktifkan
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-            {statusMsg && <p style={styles.status}>{statusMsg}</p>}
-          </div>
-        )}
-
-        {activeTab === 'dashboard' && (
-          <div>
-            <section style={styles.section}>
-              <h2 style={styles.sectionTitle}>🔍 Filter Statistik</h2>
-              <div style={styles.filterGrid}>
-                <div style={styles.formGroup}>
-                  <label style={styles.label}>Periode</label>
-                  <select value={filter.periode} onChange={(e) => setFilter({ ...filter, periode: e.target.value })} style={styles.select}>
-                    <option value="minggu">Minggu Ini</option>
-                    <option value="bulan">Bulan Ini</option>
-                    <option value="tahun">Tahun Ini</option>
-                  </select>
-                </div>
-                {filter.periode === 'bulan' && (
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Bulan</label>
-                    <select value={filter.bulan} onChange={(e) => setFilter({ ...filter, bulan: parseInt(e.target.value, 10) })} style={styles.select}>
-                      {NAMA_BULAN.map((n, i) => (
-                        <option key={n} value={i + 1}>{n}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <div style={styles.formGroup}>
-                  <label style={styles.label}>Tahun</label>
-                  <select value={filter.tahun} onChange={(e) => setFilter({ ...filter, tahun: parseInt(e.target.value, 10) })} style={styles.select}>
-                    {TAHUN_OPTIONS.map((y) => (
-                      <option key={y} value={y}>{y}</option>
-                    ))}
-                  </select>
-                </div>
-                <div style={styles.formGroup}>
-                  <label style={styles.label}>Jenis</label>
-                  <select value={filter.jenisKegiatan} onChange={(e) => setFilter({ ...filter, jenisKegiatan: e.target.value })} style={styles.select}>
-                    <option value="all">Semua</option>
-                    <option value="minggu">Puja Bakti</option>
-                    <option value="rabu">Meditasi</option>
-                  </select>
-                </div>
-              </div>
-              <button onClick={() => muatStatistik(filter)} style={styles.buttonSecondary}>🔄 Terapkan Filter</button>
-            </section>
-            {loadingStatistik ? (
-              <p style={styles.loading}>Memuat statistik...</p>
-            ) : statistik ? (
-              <div>
-                <div style={styles.statsGrid}>
-                  <div style={{ ...styles.statCard, backgroundColor: '#FDF6E3', borderLeft: '4px solid #D4AF37' }}>
-                    <div style={styles.statValue}>{statistik.totalUmat || 0}</div>
-                    <div style={styles.statLabel}>Total Umat</div>
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '4px' }}>Di database</div>
-                  </div>
-                  <div style={{ ...styles.statCard, backgroundColor: '#E8F5E9', borderLeft: '4px solid #2E7D32' }}>
-                    <div style={styles.statValue}>{statistik.uniqueUmatHadir || 0}</div>
-                    <div style={styles.statLabel}>Umat Hadir (Unik)</div>
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '4px' }}>Hadir ≥1x</div>
-                  </div>
-                  <div style={{ ...styles.statCard, backgroundColor: '#E3F2FD', borderLeft: '4px solid #1976D2' }}>
-                    <div style={styles.statValue}>{statistik.partisipasiRate || 0}%</div>
-                    <div style={styles.statLabel}>Tingkat Partisipasi</div>
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '4px' }}>% umat terlibat</div>
-                  </div>
-                  <div style={{ ...styles.statCard, backgroundColor: '#F3E5F5', borderLeft: '4px solid #7B1FA2' }}>
-                    <div style={styles.statValue}>{statistik.avgPerSesi || 0}</div>
-                    <div style={styles.statLabel}>Rata-rata per Sesi</div>
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '4px' }}>Dari {statistik.jumlahSesi || 0} sesi</div>
-                  </div>
-                  <div style={{ ...styles.statCard, backgroundColor: '#FFF3E0', borderLeft: '4px solid #E65100' }}>
-                    <div style={styles.statValue}>{statistik.totalHadir || 0}</div>
-                    <div style={styles.statLabel}>Total Kehadiran</div>
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '4px' }}>Jumlah row absensi</div>
-                  </div>
-                </div>
-                {statistik.perKegiatan && Object.keys(statistik.perKegiatan).length > 0 && (
-                  <section style={styles.section}>
-                    <h2 style={styles.sectionTitle}>📋 Kehadiran per Kegiatan</h2>
-                    <div style={styles.list}>
-                      {Object.entries(statistik.perKegiatan).map(([nama, count]) => (
-                        <div key={nama} style={styles.listItem}>
-                          <strong style={styles.listItemTitle}>{nama}</strong>
-                          <span style={styles.badge}>{count}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-                {statistik.perMinggu && Object.keys(statistik.perMinggu).length > 0 && (
-                  <section style={styles.section}>
-                    <h2 style={styles.sectionTitle}>
-                      📅 Kehadiran per Tanggal {filter.periode === 'bulan' ? `(Bulan ${NAMA_BULAN[filter.bulan - 1]}/${filter.tahun})` : ''}
-                    </h2>
-                    <div style={styles.list}>
-                      {Object.entries(statistik.perMinggu).map(([tgl, count]) => (
-                        <div key={tgl} style={styles.listItem}>
-                          <strong style={styles.listItemTitle}>{tgl}</strong>
-                          <span style={styles.badge}>{count}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-                <section style={styles.section}>
-                  <h2 style={styles.sectionTitle}>🏆 Top 10 Umat Teraktif</h2>
-                  {statistik.topUmat && statistik.topUmat.length === 0 ? (
-                    <p style={styles.empty}>Belum ada data.</p>
-                  ) : (
-                    <div style={styles.list}>
-                      {statistik.topUmat?.map((u, idx) => (
-                        <div key={`${u.id || u.nama}-${idx}`} style={styles.listItem}>
-                          <div style={styles.listItemInfo}>
-                            <strong style={styles.listItemTitle}>
-                              {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`} {u.nama}
-                            </strong>
-                            <span style={styles.listItemMeta}>ID: {u.id}</span>
-                          </div>
-                          <span style={styles.badge}>{u.count}x Hadir</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              </div>
-            ) : (
-              <p style={styles.empty}>Klik &ldquo;Terapkan Filter&rdquo; untuk memuat statistik.</p>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'ranking' && (
-          <div>
-            <div className="print-area">
-              <div style={styles.printHeader}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '16px', marginBottom: '12px' }}>
-                  <img src={logoSrc} alt="Logo Vihara Karuna Mukti" onError={handleLogoError} style={{ width: '50px', height: '50px' }} />
-                  <div style={{ textAlign: 'center' }}>
-                    <div style={{ fontSize: '18px', fontWeight: '700', color: '#5B7060' }}>VIHARA KARUNA MUKTI</div>
-                    <div style={{ fontSize: '13px', color: '#5B7060' }}>Bandung</div>
-                  </div>
-                </div>
-                <h2 style={{ textAlign: 'center', color: '#5B7060', fontSize: '22px', margin: '12px 0 6px 0', borderBottom: '2px solid #D4AF37', paddingBottom: '6px' }}>
-                  🏆 RANKING KEHADIRAN UMAT
-                </h2>
-                {rankingData && rankingData.metadata && (
-                  <div style={{ textAlign: 'center', color: '#5B7060', fontSize: '14px', marginBottom: '12px' }}>
-                    Periode: <strong>{rankingData.metadata.periodeLabel}</strong> • {rankingData.metadata.jenisLabel}
-                  </div>
-                )}
-              </div>
-
-              <div className="no-print" style={styles.section}>
-                <h2 style={styles.sectionTitle}>🔍 Filter Ranking</h2>
-                <div style={styles.filterGrid}>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Periode</label>
-                    <select value={rankingFilter.periode} onChange={(e) => setRankingFilter({ ...rankingFilter, periode: e.target.value })} style={styles.select}>
-                      <option value="minggu">Minggu Ini</option>
-                      <option value="bulan">Bulan Ini</option>
-                      <option value="tahun">Tahun Ini</option>
-                    </select>
-                  </div>
-                  {rankingFilter.periode === 'bulan' && (
-                    <div style={styles.formGroup}>
-                      <label style={styles.label}>Bulan</label>
-                      <select value={rankingFilter.bulan} onChange={(e) => setRankingFilter({ ...rankingFilter, bulan: parseInt(e.target.value, 10) })} style={styles.select}>
-                        {NAMA_BULAN.map((n, i) => (
-                          <option key={n} value={i + 1}>{n}</option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Tahun</label>
-                    <select value={rankingFilter.tahun} onChange={(e) => setRankingFilter({ ...rankingFilter, tahun: parseInt(e.target.value, 10) })} style={styles.select}>
-                      {TAHUN_OPTIONS.map((y) => (
-                        <option key={y} value={y}>{y}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Jenis Kegiatan</label>
-                    <select value={rankingFilter.jenisKegiatan} onChange={(e) => setRankingFilter({ ...rankingFilter, jenisKegiatan: e.target.value })} style={styles.select}>
-                      <option value="all">Semua</option>
-                      <option value="minggu">Puja Bakti</option>
-                      <option value="rabu">Meditasi</option>
-                    </select>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '12px', marginTop: '16px', flexWrap: 'wrap' }}>
-                  <button onClick={() => muatRanking(rankingFilter)} disabled={loadingRanking} style={styles.buttonSecondary}>
-                    {loadingRanking ? '⏳ Memuat...' : '🔄 Terapkan Filter'}
-                  </button>
-                  <button onClick={handlePrintRanking} disabled={!rankingData || loadingRanking} style={{ ...styles.button, backgroundColor: '#0088cc', flex: 1, marginTop: '8px' }}>
-                    🖨️ Cetak / Save PDF
-                  </button>
-                </div>
-              </div>
-
-              {loadingRanking ? (
-                <p style={styles.loading}>Memuat ranking...</p>
-              ) : rankingData && rankingData.ranking ? (
-                <div style={{ overflowX: 'auto' }}>
-                  <table style={styles.rankingTable}>
-                    <thead>
-                      <tr>
-                        <th style={{ ...styles.th, width: '60px' }}>Peringkat</th>
-                        <th style={{ ...styles.th, textAlign: 'left' }}>Nama Umat</th>
-                        <th style={{ ...styles.th, width: '90px' }}>ID</th>
-                        <th style={{ ...styles.th, width: '70px' }}>Hadir</th>
-                        <th style={{ ...styles.th, width: '90px' }}>Persentase</th>
-                        <th style={{ ...styles.th, width: '140px' }}>Kategori</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rankingData.ranking.map((u, idx) => (
-                        <tr key={`${u.id || u.nama}-${idx}`} style={idx % 2 === 0 ? styles.trEven : styles.trOdd}>
-                          <td style={{ ...styles.td, textAlign: 'center', fontSize: '18px' }}>
-                            {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${u.peringkat}`}
-                          </td>
-                          <td style={{ ...styles.td, fontWeight: '700', color: '#3D4A42' }}>{u.nama}</td>
-                          <td style={{ ...styles.td, color: '#5B7060', fontSize: '12px' }}>{u.id}</td>
-                          <td style={{ ...styles.td, textAlign: 'center', fontWeight: '700' }}>{u.count}x</td>
-                          <td style={{ ...styles.td, textAlign: 'center' }}>{u.persentase}%</td>
-                          <td style={styles.td}>
-                            <span style={styles.kategoriBadge}>{u.ikon} {u.label}</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p style={styles.empty}>Klik &ldquo;Terapkan Filter&rdquo; untuk memuat ranking.</p>
-              )}
-
-              {rankingData && rankingData.umatBaru && rankingData.umatBaru.length > 0 && (
-                <div style={styles.umatBaruBox}>
-                  <div style={styles.boxTitle}>🌱 WAJAH BARU — TERDAFTAR DI PERIODE INI</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '4px', fontSize: '12px', color: '#5B7060' }}>
-                    {rankingData.umatBaru.map((u, idx) => (
-                      <div key={`${u.nama}-${u.tanggalDaftar}-${idx}`}>
-                        🌱 <strong>{u.nama}</strong> <span style={{ color: '#5B7060', fontSize: '10px' }}>(daftar {u.tanggalDaftar})</span>
-                      </div>
-                    ))}
-                  </div>
-                  {rankingData.umatBaruSisa > 0 && (
-                    <div style={{ fontSize: '11px', color: '#5B7060', marginTop: '6px', fontStyle: 'italic' }}>
-                      … dan {rankingData.umatBaruSisa} wajah baru lainnya. Selamat datang di keluarga besar Vihara Karuna Mukti! 🙏
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {rankingData && rankingData.statistikRingkas && (
-                <div style={styles.statRingkasBox}>
-                  <div style={styles.boxTitle}>📊 RINGKASAN PERIODE</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', fontSize: '12px', color: '#5B7060', textAlign: 'center' }}>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700' }}>{rankingData.statistikRingkas.totalSesi}</div>Total Sesi</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700' }}>{rankingData.statistikRingkas.totalUmatHadir}/{rankingData.statistikRingkas.totalUmatDatabase}</div>Umat Hadir</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700' }}>{rankingData.statistikRingkas.partisipasiRate}%</div>Partisipasi</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700' }}>{rankingData.statistikRingkas.rataPerSesi}</div>Rata-rata/Sesi</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700', color: '#8B6914' }}>{rankingData.statistikRingkas.jumlahTeladan}</div>🌟 Teladan</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700', color: '#2E7D32' }}>{rankingData.statistikRingkas.jumlahAktif}</div>⭐ Aktif</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700', color: '#1976D2' }}>{rankingData.statistikRingkas.jumlahRutin}</div>🔹 Rutin</div>
-                    <div><div style={{ fontSize: '20px', fontWeight: '700', color: '#7B1FA2' }}>{rankingData.statistikRingkas.jumlahBaru}</div>🌱 Baru</div>
-                  </div>
-                </div>
-              )}
-
-              {rankingData && rankingData.ranking && rankingData.ranking.length > 0 && (
-                <div style={styles.legendBox}>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#5B7060', marginBottom: '6px' }}>📖 Keterangan Kategori:</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '4px', fontSize: '11px', color: '#5B7060' }}>
-                    {legendItems.map((item) => (
-                      <div key={item.label}>{item.ikon} <strong>{item.label}</strong> — {item.desc}</div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {rankingData && rankingData.metadata && (
-                <div style={{ ...styles.footerPrint, justifyContent: 'center', textAlign: 'center' }}>
-                  <div style={{ fontSize: '10px', color: '#5B7060', lineHeight: '1.6' }}>
-                    <div>Dicetak pada: {rankingData.metadata.tanggalCetak} WIB</div>
-                    <div style={{ fontStyle: 'italic', marginTop: '4px' }}>Terima kasih atas partisipasi Bapak/Ibu umat Vihara Karuna Mukti 🙏</div>
-                  </div>
+                    <p style={styles.hint}>Tekan Enter untuk submit otomatis</p>
+                    <button
+                      type="submit"
+                      disabled={loadingQr || !qrInput.trim()}
+                      style={loadingQr || !qrInput.trim() ? styles.buttonDisabled : styles.button}
+                    >
+                      {loadingQr ? 'Memverifikasi...' : '✨ Check-in via ID'}
+                    </button>
+                  </form>
                 </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {activeTab === 'geofencing' && (
-          <div>
-            <section style={styles.section}>
-              <h2 style={styles.sectionTitle}>📍 Pengaturan Geofencing (Batas Lokasi)</h2>
-              <p style={{ ...styles.hint, marginTop: 0, marginBottom: '24px', fontStyle: 'normal', color: '#5B7060' }}>
-                Fitur ini membatasi absensi hanya untuk umat yang berada di dalam radius tertentu dari Vihara. <strong>Default: NONAKTIF</strong> (aman untuk testing).
-              </p>
-              <div style={styles.formGrid}>
-                <div style={styles.formGroup}>
-                  <label style={styles.label}>Status Geofencing</label>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '16px', fontWeight: '600', color: geoConfig.enabled ? '#2E7D32' : '#5B7060' }}>
-                      <input
-                        type="checkbox"
-                        checked={geoConfig.enabled}
-                        onChange={(e) => setGeoConfig({ ...geoConfig, enabled: e.target.checked })}
-                        style={{ width: '20px', height: '20px', accentColor: '#5B7060' }}
-                      />
-                      {geoConfig.enabled ? '✅ AKTIF (Absen diblokir di luar radius)' : '⛔ NONAKTIF (Absen bebas lokasi)'}
-                    </label>
-                  </div>
-                </div>
-                <div style={styles.formRow}>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Latitude Vihara</label>
-                    <input type="number" step="any" value={geoConfig.lat} onChange={(e) => setGeoConfig({ ...geoConfig, lat: parseFloat(e.target.value) })} style={styles.input} />
-                  </div>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Longitude Vihara</label>
-                    <input type="number" step="any" value={geoConfig.lng} onChange={(e) => setGeoConfig({ ...geoConfig, lng: parseFloat(e.target.value) })} style={styles.input} />
-                  </div>
-                  <div style={styles.formGroup}>
-                    <label style={styles.label}>Radius (Meter)</label>
-                    <input type="number" value={geoConfig.radius} onChange={(e) => setGeoConfig({ ...geoConfig, radius: parseInt(e.target.value, 10) || 0 })} style={styles.input} />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '12px', marginTop: '8px', flexWrap: 'wrap' }}>
-                  <button type="button" onClick={gunakanLokasiSaya} style={{ ...styles.buttonSecondary, width: 'auto', flex: 1, minWidth: '200px' }}>
-                    📍 Gunakan Lokasi Saya Saat Ini
-                  </button>
-                  <button type="button" onClick={simpanGeoConfig} disabled={loadingGeo} style={{ ...styles.button, width: 'auto', flex: 1, minWidth: '200px', marginTop: 0 }}>
-                    {loadingGeo ? 'Menyimpan...' : '💾 Simpan Konfigurasi'}
-                  </button>
-                </div>
-                {geoMsg && (
-                  <p
-                    style={{
-                      ...styles.status,
-                      backgroundColor: geoMsg.includes('✅') ? '#E8F5E9' : geoMsg.includes('❌') ? '#FFEBEE' : '#F0F4F1',
-                      color: geoMsg.includes('✅') ? '#2E7D32' : geoMsg.includes('❌') ? '#C0392B' : '#5B7060',
-                      borderLeft: `4px solid ${geoMsg.includes('✅') ? '#2E7D32' : geoMsg.includes('❌') ? '#C0392B' : '#D4AF37'}`,
-                    }}
-                  >
-                    {geoMsg}
-                  </p>
-                )}
-              </div>
-            </section>
-            <section style={styles.section}>
-              <h2 style={styles.sectionTitle}>🧪 Cara Testing Geofencing</h2>
-              <div style={{ ...styles.listItem, backgroundColor: '#FDF6E3', borderLeft: '4px solid #D4AF37' }}>
-                <ol style={{ margin: 0, paddingLeft: '20px', color: '#5B7060', lineHeight: '1.8' }}>
-                  <li>Pastikan <strong>Status Geofencing</strong> dicentang (AKTIF).</li>
-                  <li>Klik <strong>&ldquo;Gunakan Lokasi Saya Saat Ini&rdquo;</strong> (pastikan Anda sedang di Vihara untuk akurasi maksimal).</li>
-                  <li>Klik <strong>&ldquo;Simpan Konfigurasi&rdquo;</strong>.</li>
-                  <li>Buka halaman absensi umat (<code>/</code>) di HP lain atau mode Incognito.</li>
-                  <li>Coba absen. Jika di luar radius, tombol absen akan terkunci 🔒 dan muncul peringatan.</li>
-                  <li>Setelah testing selesai, <strong>jangan lupa hilangkan centang</strong> agar umat bisa absen normal.</li>
-                </ol>
-              </div>
-            </section>
+          {status && (
+            <div
+              style={
+                statusType === 'success'
+                  ? styles.successBanner
+                  : statusType === 'error'
+                  ? styles.errorBanner
+                  : styles.statusBox
+              }
+            >
+              <p style={styles.status}>{status}</p>
+            </div>
+          )}
+          <div style={styles.divider} />
+          <a href="/daftar" style={styles.daftarLink}>
+            👤+ Daftar Umat Baru
+          </a>
+          <div style={styles.footer}>
+            <p style={styles.footerQuote}>"Appamādo amatapada"</p>
+            <p style={styles.footerText}>Kewaspadaan adalah jalan menuju keabadian.</p>
           </div>
-        )}
-
-        {statusMsg && activeTab !== 'jadwal' && activeTab !== 'geofencing' && activeTab !== 'ranking' && (
-          <p style={styles.status}>{statusMsg}</p>
-        )}
-        <Link href="/" style={styles.link} className="no-print">← Kembali ke Halaman Absensi</Link>
+        </div>
       </div>
     </main>
   );
 }
 
 const styles = {
-  container: { minHeight: '100vh', backgroundColor: '#F4F7F5', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' },
-  card: { backgroundColor: '#FFFFFF', borderRadius: '16px', padding: '32px', maxWidth: '480px', width: '100%', margin: '40px auto', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.1)', textAlign: 'center' },
-  cardWide: { backgroundColor: '#FFFFFF', borderRadius: '16px', padding: '32px', maxWidth: '900px', width: '100%', margin: '20px auto', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.1)' },
-  logo: { width: '80px', height: '80px', marginBottom: '16px' },
-  title: { color: '#5B7060', fontSize: '28px', fontWeight: '700', margin: '0 0 8px 0' },
-  subtitle: { color: '#5B7060', fontSize: '16px', margin: '0 0 24px 0' },
-  header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' },
-  logoutBtn: { padding: '10px 20px', backgroundColor: '#F0F4F1', color: '#5B7060', border: '2px solid #D1DBD4', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: '600' },
-  tabs: { display: 'flex', gap: '8px', marginBottom: '24px', borderBottom: '2px solid #E8ECE9', paddingBottom: '12px', flexWrap: 'wrap' },
-  tab: { padding: '12px 24px', backgroundColor: 'transparent', color: '#5B7060', border: 'none', cursor: 'pointer', fontSize: '16px', fontWeight: '600', borderRadius: '8px' },
-  tabActive: { padding: '12px 24px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', cursor: 'pointer', fontSize: '16px', fontWeight: '600', borderRadius: '8px' },
-  section: { marginBottom: '32px' },
-  sectionTitle: { color: '#5B7060', fontSize: '20px', fontWeight: '700', marginBottom: '16px', borderBottom: '2px solid #D4AF37', paddingBottom: '8px' },
-  list: { display: 'flex', flexDirection: 'column', gap: '12px' },
-  listItem: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px', backgroundColor: '#F0F4F1', borderRadius: '12px', borderLeft: '4px solid #D4AF37', flexWrap: 'wrap', gap: '12px' },
-  listItemInfo: { display: 'flex', flexDirection: 'column', gap: '4px' },
-  listItemTitle: { color: '#5B7060', fontSize: '16px' },
-  listItemMeta: { color: '#5B7060', fontSize: '13px' },
-  badge: { padding: '6px 14px', backgroundColor: '#5B7060', color: '#FFFFFF', borderRadius: '20px', fontSize: '14px', fontWeight: '600' },
-  btnNonaktif: { padding: '8px 16px', backgroundColor: '#FFFFFF', color: '#C0392B', border: '2px solid #C0392B', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: '600' },
-  form: { display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left' },
-  formGrid: { display: 'flex', flexDirection: 'column', gap: '16px' },
-  formRow: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px' },
-  filterGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '16px' },
-  formGroup: { display: 'flex', flexDirection: 'column', gap: '8px' },
-  label: { color: '#5B7060', fontWeight: '600', fontSize: '14px' },
-  input: { padding: '14px', fontSize: '16px', border: '2px solid #D1DBD4', borderRadius: '10px', outline: 'none', backgroundColor: '#FFFFFF', width: '100%', boxSizing: 'border-box' },
-  select: { padding: '14px', fontSize: '16px', border: '2px solid #D1DBD4', borderRadius: '10px', outline: 'none', backgroundColor: '#FFFFFF', width: '100%', boxSizing: 'border-box' },
-  button: { width: '100%', padding: '16px', fontSize: '16px', fontWeight: '700', color: '#FFFFFF', backgroundColor: '#5B7060', border: 'none', borderRadius: '12px', cursor: 'pointer', marginTop: '8px' },
-  buttonSecondary: { width: '100%', padding: '14px', fontSize: '16px', fontWeight: '700', color: '#5B7060', backgroundColor: '#F0F4F1', border: '2px solid #5B7060', borderRadius: '12px', cursor: 'pointer', marginTop: '8px' },
-  buttonDisabled: { width: '100%', padding: '16px', fontSize: '16px', fontWeight: '700', color: '#FFFFFF', backgroundColor: '#A8B5AD', border: 'none', borderRadius: '12px', cursor: 'not-allowed', marginTop: '8px' },
-  status: { padding: '16px', backgroundColor: '#F0F4F1', borderRadius: '12px', color: '#5B7060', fontSize: '15px', fontWeight: '500', marginTop: '16px', textAlign: 'center' },
-  error: { color: '#C0392B', fontSize: '14px', fontWeight: '600' },
-  hint: { color: '#5B7060', fontSize: '13px', marginTop: '16px', fontStyle: 'italic' },
-  link: { display: 'block', textAlign: 'center', marginTop: '24px', color: '#5B7060', textDecoration: 'none', fontWeight: '600' },
-  loading: { color: '#5B7060', fontStyle: 'italic', padding: '16px' },
-  empty: { color: '#5B7060', fontStyle: 'italic', padding: '16px', textAlign: 'center' },
-  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px', marginBottom: '32px' },
-  statCard: { padding: '24px', borderRadius: '12px', textAlign: 'center' },
-  statValue: { fontSize: '42px', fontWeight: '700', color: '#5B7060', marginBottom: '8px' },
-  statLabel: { fontSize: '14px', color: '#5B7060', fontWeight: '500' },
-  liveHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' },
-  liveCount: { color: '#5B7060', fontSize: '16px', margin: '4px 0 0 0' },
-  btnRefresh: { padding: '10px 20px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', borderRadius: '10px', cursor: 'pointer', fontSize: '14px', fontWeight: '600' },
-  btnTelegram: { padding: '10px 20px', backgroundColor: '#0088cc', color: '#FFFFFF', border: 'none', borderRadius: '10px', cursor: 'pointer', fontSize: '14px', fontWeight: '600' },
-  searchBox: { marginBottom: '20px' },
-  liveCard: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px', backgroundColor: '#FFFFFF', border: '1px solid #E8ECE9', borderRadius: '12px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' },
-  liveInfo: { display: 'flex', flexDirection: 'column', gap: '4px' },
-  liveNama: { color: '#3D4A42', fontSize: '16px', fontWeight: '700' },
-  liveMeta: { color: '#5B7060', fontSize: '13px' },
-  liveTime: { color: '#5B7060', fontSize: '18px', fontWeight: '700', fontVariantNumeric: 'tabular-nums' },
-  emptyState: { textAlign: 'center', padding: '40px 20px', color: '#5B7060', fontSize: '15px', fontStyle: 'italic', backgroundColor: '#F0F4F1', borderRadius: '12px' },
-  printHeader: { marginBottom: '16px' },
-  rankingTable: { width: '100%', borderCollapse: 'collapse', backgroundColor: '#FFFFFF', borderRadius: '12px', overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' },
-  th: { padding: '10px 10px', backgroundColor: '#5B7060', color: '#FFFFFF', fontSize: '13px', fontWeight: '700', textAlign: 'center', borderBottom: '2px solid #D4AF37' },
-  td: { padding: '9px 10px', fontSize: '13px', borderBottom: '1px solid #E8ECE9', verticalAlign: 'middle' },
-  trEven: { backgroundColor: '#FFFFFF' },
-  trOdd: { backgroundColor: '#F8FAF9' },
-  kategoriBadge: { display: 'inline-block', padding: '3px 8px', backgroundColor: '#FDF6E3', borderRadius: '12px', fontSize: '11px', fontWeight: '600', color: '#5B7060', border: '1px solid #D4AF37' },
-  umatBaruBox: { marginTop: '16px', padding: '12px', backgroundColor: '#F3E5F5', borderRadius: '8px', border: '1px solid #7B1FA2' },
-  statRingkasBox: { marginTop: '12px', padding: '12px', backgroundColor: '#E3F2FD', borderRadius: '8px', border: '1px solid #1976D2' },
-  boxTitle: { fontSize: '13px', fontWeight: '700', color: '#5B7060', marginBottom: '8px' },
-  legendBox: { marginTop: '12px', padding: '10px', backgroundColor: '#FDF6E3', borderRadius: '8px', border: '1px solid #D4AF37' },
-  footerPrint: { marginTop: '16px', paddingTop: '12px', borderTop: '1px solid #E8ECE9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' },
+  container: { minHeight: '100vh', backgroundColor: '#F4F7F5', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' },
+  card: { backgroundColor: '#FFFFFF', borderRadius: '16px', maxWidth: '520px', width: '100%', boxShadow: '0 4px 20px rgba(91, 112, 96, 0.15)', overflow: 'hidden' },
+  header: { backgroundColor: '#5B7060', padding: '32px 24px', textAlign: 'center' },
+  logo: { width: '80px', height: '80px', marginBottom: '16px', filter: 'brightness(0) invert(1)', touchAction: 'manipulation', userSelect: 'none', WebkitUserSelect: 'none', WebkitTapHighlightColor: 'transparent', WebkitTouchCallout: 'none' },
+  headerTitle: { color: '#FFFFFF', fontSize: '28px', fontWeight: '700', margin: '0 0 8px 0' },
+  headerSubtitle: { color: '#D4E0D8', fontSize: '15px', margin: 0, fontStyle: 'italic' },
+  body: { padding: '24px' },
+  queueBanner: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', backgroundColor: '#FDF6E3', border: '1px solid #D4AF37', borderRadius: '10px', padding: '12px 14px', marginBottom: '16px', color: '#5B7060', fontSize: '14px', flexWrap: 'wrap' },
+  btnSync: { padding: '8px 14px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700' },
+  infoBox: { backgroundColor: '#FDF6E3', border: '2px solid #D4AF37', borderRadius: '12px', padding: '20px', marginBottom: '24px' },
+  infoLabel: { color: '#6F6143', fontSize: '12px', fontWeight: '700', letterSpacing: '1px', marginBottom: '8px' },
+  infoNama: { color: '#5B7060', fontSize: '24px', fontWeight: '700', marginBottom: '4px' },
+  infoDetail: { color: '#5B7060', fontSize: '15px', fontWeight: '500' },
+  infoJadwal: { color: '#5B7060', fontSize: '13px', marginTop: '8px', fontStyle: 'italic' },
+  toggleContainer: { display: 'flex', gap: '8px', marginBottom: '24px', backgroundColor: '#F0F4F1', borderRadius: '12px', padding: '4px' },
+  toggle: { flex: 1, padding: '14px', backgroundColor: 'transparent', color: '#5B7060', border: 'none', borderRadius: '10px', cursor: 'pointer', fontSize: '15px', fontWeight: '600' },
+  toggleActive: { flex: 1, padding: '14px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', borderRadius: '10px', cursor: 'pointer', fontSize: '15px', fontWeight: '600', boxShadow: '0 2px 8px rgba(91, 112, 96, 0.3)' },
+  section: { marginBottom: '20px' },
+  input: { width: '100%', padding: '16px', fontSize: '16px', border: '2px solid #E8DFC8', borderRadius: '12px', outline: 'none', boxSizing: 'border-box', backgroundColor: '#FDF8EE', fontFamily: 'inherit', color: '#3D4A42' },
+  hint: { color: '#5B7060', fontSize: '13px', marginTop: '8px', marginBottom: 0 },
+  noResult: { color: '#5B7060', fontSize: '14px', fontStyle: 'italic', marginTop: '12px', textAlign: 'center' },
+  resultList: { display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '14px' },
+  resultCard: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '14px 16px', backgroundColor: '#FDF8EE', border: '2px solid #E8DFC8', borderRadius: '12px' },
+  resultCardHadir: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '14px 16px', backgroundColor: '#E8F5E9', border: '2px solid #5B7060', borderRadius: '12px' },
+  resultInfo: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+  resultNama: { color: '#3D4A42', fontSize: '16px', fontWeight: '700', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  resultId: { color: '#5B7060', fontSize: '13px' },
+  btnHadir: { padding: '12px 22px', backgroundColor: '#5B7060', color: '#FFFFFF', border: 'none', borderRadius: '10px', cursor: 'pointer', fontSize: '14px', fontWeight: '800', letterSpacing: '0.5px', boxShadow: '0 2px 6px rgba(91, 112, 96, 0.35)', flexShrink: 0 },
+  btnHadirDisabled: { padding: '12px 22px', backgroundColor: '#A8B5AD', color: '#FFFFFF', border: 'none', borderRadius: '10px', cursor: 'wait', fontSize: '14px', fontWeight: '800', flexShrink: 0 },
+  badgeHadir: { padding: '12px 18px', backgroundColor: '#5B7060', color: '#FFFFFF', borderRadius: '10px', fontSize: '14px', fontWeight: '800', letterSpacing: '0.5px', flexShrink: 0 },
+  button: { width: '100%', padding: '18px', fontSize: '17px', fontWeight: '700', color: '#FFFFFF', backgroundColor: '#5B7060', border: 'none', borderRadius: '12px', cursor: 'pointer', marginTop: '8px' },
+  buttonDisabled: { width: '100%', padding: '18px', fontSize: '17px', fontWeight: '700', color: '#FFFFFF', backgroundColor: '#A8B5AD', border: 'none', borderRadius: '12px', cursor: 'not-allowed', marginTop: '8px' },
+  successBanner: { backgroundColor: '#E8F5E9', borderLeft: '4px solid #2E7D32', borderRadius: '10px', padding: '14px', marginTop: '16px' },
+  errorBanner: { backgroundColor: '#FFEBEE', borderLeft: '4px solid #C0392B', borderRadius: '10px', padding: '14px', marginTop: '16px' },
+  statusBox: { backgroundColor: '#F0F4F1', borderRadius: '10px', padding: '14px', marginTop: '16px', borderLeft: '4px solid #D4AF37' },
+  status: { margin: 0, fontSize: '15px', fontWeight: '500', color: '#5B7060', lineHeight: '1.5', textAlign: 'center' },
+  divider: { height: '1px', backgroundColor: '#E8ECE9', margin: '24px 0' },
+  daftarLink: { display: 'block', width: '100%', padding: '18px', fontSize: '17px', fontWeight: '700', color: '#8B6914', backgroundColor: '#FDF8EE', border: '2px solid #D4AF37', borderRadius: '12px', textAlign: 'center', textDecoration: 'none', boxSizing: 'border-box' },
+  footer: { textAlign: 'center', paddingTop: '20px', marginTop: '24px', borderTop: '1px solid #E8ECE9' },
+  footerQuote: { color: '#5B7060', fontSize: '14px', fontStyle: 'italic', margin: '0 0 4px 0' },
+  footerText: { color: '#5B7060', fontSize: '13px', margin: 0 },
+  scanCounter: { backgroundColor: '#E8F5E9', border: '1px solid #5B7060', borderRadius: '10px', padding: '12px 16px', marginBottom: '16px', color: '#5B7060', fontSize: '14px', fontWeight: '600', textAlign: 'center' },
+  lastScanCard: { backgroundColor: '#FDF8EE', border: '2px solid #D4AF37', borderRadius: '12px', padding: '14px 16px', marginBottom: '16px' },
+  lastScanInfo: { display: 'flex', flexDirection: 'column', gap: '2px' },
+  lastScanNama: { color: '#5B7060', fontSize: '16px', fontWeight: '700' },
+  lastScanId: { color: '#5B7060', fontSize: '13px' },
+  cameraPlaceholder: { backgroundColor: '#F0F4F1', border: '2px dashed #5B7060', borderRadius: '12px', padding: '32px 20px', textAlign: 'center', marginBottom: '16px' },
+  cameraIcon: { fontSize: '48px', marginBottom: '12px' },
+  cameraText: { color: '#5B7060', fontSize: '15px', fontWeight: '600', marginBottom: '16px', lineHeight: '1.5' },
+  btnCamera: { width: '100%', padding: '18px', fontSize: '17px', fontWeight: '700', color: '#FFFFFF', backgroundColor: '#5B7060', border: 'none', borderRadius: '12px', cursor: 'pointer', boxShadow: '0 4px 12px rgba(91, 112, 96, 0.3)' },
+  cameraWrapper: { marginBottom: '16px' },
+  cameraHint: { textAlign: 'center', color: '#5B7060', fontSize: '14px', fontWeight: '600', marginTop: '12px', marginBottom: '12px', padding: '10px', backgroundColor: '#E8F5E9', borderRadius: '8px' },
+  cameraHintLoading: { textAlign: 'center', color: '#5B7060', fontSize: '14px', fontWeight: '600', marginTop: '12px', marginBottom: '12px', padding: '10px', backgroundColor: '#F0F4F1', borderRadius: '8px' },
+  btnStopCamera: { width: '100%', padding: '14px', fontSize: '15px', fontWeight: '600', color: '#C0392B', backgroundColor: '#FFFFFF', border: '2px solid #C0392B', borderRadius: '10px', cursor: 'pointer' },
+  manualSection: { marginTop: '20px' },
+  dividerText: { textAlign: 'center', color: '#5B7060', fontSize: '13px', fontStyle: 'italic', marginBottom: '12px' },
 };
+```[cite: 2, 3, 7]
